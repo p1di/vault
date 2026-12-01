@@ -9,12 +9,18 @@
     "test": "vitest run",
     "format": "biome format",
     "lint": "biome lint",
-    "check": "biome check"
+    "check": "biome check",
+    "cap:sync": "bun run build && bunx cap sync android"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/haptics": "^8.0.2",
     "@faker-js/faker": "^10.3.0",
     "@fontsource/ibm-plex-mono": "^5.2.7",
     "@hello-pangea/dnd": "^18.0.1",
+    "@lit/react": "^1.0.8",
     "@radix-ui/react-dropdown-menu": "^2.1.16",
     "@radix-ui/react-label": "^2.1.8",
     "@radix-ui/react-popover": "^1.1.15",
@@ -35,6 +41,7 @@
     "@tanstack/react-table": "^8.21.3",
     "@tanstack/router-plugin": "^1.160.2",
     "@tanstack/store": "^0.7.7",
+    "@uimaxbai/am-lyrics": "^1.9.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "fuzzysort": "^3.1.0",
@@ -54,6 +61,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.2.4",
+    "@capacitor/cli": "^8.6.2",
     "@tanstack/devtools-event-client": "^0.3.5",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.2",

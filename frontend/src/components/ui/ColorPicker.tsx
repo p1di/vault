@@ -3,6 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import { memo } from "react";
 
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  s /= 100;
+  l /= 100;
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) =>
+    l - a * Math.max(-1, Math.min(Math.min(k(n) - 3, 9 - k(n)), 1));
+  return [
+    Math.round(f(0) * 255),
+    Math.round(f(8) * 255),
+    Math.round(f(4) * 255),
+  ];
+}
+
 function hslToHex(h: number, s: number, l: number) {
   l /= 100;
   s /= 100;
@@ -119,26 +133,45 @@ const ColorPicker = memo(
     const color2 = hslToHex(hue2, 100, light2);
 
     useEffect(() => {
-      const ctx = ref.current!.getContext("2d")!;
-      ctx.clearRect(0, 0, size, size);
+      const canvas = ref.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-      ctx.beginPath();
-      ctx.arc(size / 2, size / 2, RADIUS, 0, Math.PI * 2);
-      ctx.clip();
+      const imgData = ctx.createImageData(size, size);
+      const data = imgData.data;
+      const center = size / 2;
+      const radiusSq = RADIUS * RADIUS;
 
-      for (let r = 0; r <= RADIUS; r++) {
-        for (let a = 0; a < 360; a += 1) {
-          const rad = (a * Math.PI) / 180;
-          const x = size / 2 + Math.cos(rad) * r;
-          const y = size / 2 + Math.sin(rad) * r;
-          const lightness = minLight + (maxLight - minLight) * (r / RADIUS);
-          ctx.beginPath();
-          ctx.strokeStyle = hslToHex(a, 100, lightness);
-          ctx.moveTo(x, y);
-          ctx.lineTo(x + 1, y + 1);
-          ctx.stroke();
+      for (let y = 0; y < size; y++) {
+        const dy = y - center;
+        const dySq = dy * dy;
+        for (let x = 0; x < size; x++) {
+          const dx = x - center;
+          const distSq = dx * dx + dySq;
+          const idx = (y * size + x) * 4;
+
+          if (distSq <= radiusSq) {
+            const dist = Math.sqrt(distSq);
+            let a = Math.atan2(dy, dx);
+            let hueAngle = (a * 180) / Math.PI;
+            if (hueAngle < 0) hueAngle += 360;
+
+            const lightness =
+              minLight + (maxLight - minLight) * (dist / RADIUS);
+            const [r, g, b] = hslToRgb(hueAngle, 100, lightness);
+
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = b;
+            data[idx + 3] = 255;
+          } else {
+            data[idx + 3] = 0;
+          }
         }
       }
+
+      ctx.putImageData(imgData, 0, 0);
     }, [size, RADIUS, minLight, maxLight]);
 
     const onColorChangeRef = useRef(onColorChange);

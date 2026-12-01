@@ -13,6 +13,7 @@ import (
 	"bungleware/vault/internal/auth"
 	"bungleware/vault/internal/db"
 	"bungleware/vault/internal/handlers"
+	"bungleware/vault/internal/handlers/artists"
 	"bungleware/vault/internal/handlers/projects"
 	"bungleware/vault/internal/handlers/sharing"
 	"bungleware/vault/internal/handlers/tracks"
@@ -91,7 +92,12 @@ func loadConfig() Config {
 			CookieSecure:        cookieSecure,
 			CookieSameSite:      cookieSameSite,
 		},
-		CORSAllowedOrigins: parseCommaEnv("CORS_ALLOWED_ORIGINS"),
+		CORSAllowedOrigins: append(
+			parseCommaEnv("CORS_ALLOWED_ORIGINS"),
+			"http://localhost",
+			"https://localhost",
+			"capacitor://localhost",
+		),
 	}
 }
 
@@ -227,15 +233,15 @@ func main() {
 		}
 	}()
 
-	authService := service.NewAuthService(database, config.AuthConfig)
+	authService := service.NewAuthService(database, config.AuthConfig, storageAdapter)
 
 	authHandler := handlers.NewAuthHandler(authService, config.AuthConfig)
-	adminHandler := handlers.NewAdminHandler(database, config.AuthConfig)
+	adminHandler := handlers.NewAdminHandler(database, config.AuthConfig, storageAdapter)
 	prefsHandler := handlers.NewPreferencesHandler(database)
 	statsHandler := handlers.NewStatsHandler(database, Version, CommitSHA)
 	instanceHandler := handlers.NewInstanceHandler(database, config.DataDir, wsHub)
 	mediaHandler := handlers.NewMediaHandler(config.AuthConfig)
-	projectsHandler := projects.NewProjectsHandler(svc.Projects, database, config.DataDir)
+	projectsHandler := projects.NewProjectsHandler(svc.Projects, database, config.DataDir, storageAdapter, transcoder)
 	foldersHandler := handlers.NewFoldersHandler(database)
 	tracksHandler := tracks.NewTracksHandler(database, storageAdapter, transcoder)
 	versionsHandler := handlers.NewVersionsHandler(database, storageAdapter, transcoder)
@@ -245,6 +251,7 @@ func main() {
 	collaborationHandler := handlers.NewCollaborationWebSocketHandler(collaborationHub)
 	notesHandler := handlers.NewNotesHandler(database)
 	organizationHandler := handlers.NewOrganizationHandler(database)
+	artistsHandler := artists.NewArtistsHandler(database, storageAdapter, config.DataDir)
 
 	mux := http.NewServeMux()
 
@@ -319,20 +326,23 @@ func main() {
 	mux.Handle("POST /api/admin/instance/import", authMW(httputil.Wrap(instanceHandler.ImportInstance)))
 	mux.Handle("POST /api/admin/instance/reset", authMW(httputil.Wrap(instanceHandler.ResetInstance)))
 
-	mux.Handle("GET /api/preferences", authMW(httputil.Wrap(prefsHandler.GetPreferences)))
+	mux.Handle("GET /api/preferences", optionalAuthMW(httputil.Wrap(prefsHandler.GetPreferences)))
 	mux.Handle("PUT /api/preferences", authMW(httputil.Wrap(prefsHandler.UpdatePreferences)))
 
 	mux.Handle("GET /api/stats/storage", authMW(httputil.Wrap(statsHandler.GetStorageStats)))
 	mux.Handle("GET /api/stats/storage/global", authMW(httputil.Wrap(statsHandler.GetGlobalStorageStats)))
-	mux.Handle("GET /api/instance", authMW(httputil.Wrap(statsHandler.GetInstanceInfo)))
+	mux.Handle("GET /api/instance", optionalAuthMW(httputil.Wrap(statsHandler.GetInstanceInfo)))
 	mux.Handle("PUT /api/instance/name", authMW(httputil.Wrap(statsHandler.UpdateInstanceName)))
 
 	mux.Handle("POST /api/projects", authMW(httputil.Wrap(projectsHandler.CreateProject)))
-	mux.Handle("GET /api/projects", authMW(httputil.Wrap(projectsHandler.ListProjects)))
-	mux.Handle("GET /api/projects/{id}", authMW(httputil.Wrap(projectsHandler.GetProject)))
+	mux.Handle("POST /api/projects/import/untitled/preview", optionalAuthMW(httputil.Wrap(projectsHandler.PreviewUntitled)))
+	mux.Handle("POST /api/projects/import/untitled", authMW(httputil.Wrap(projectsHandler.ImportUntitled)))
+	mux.Handle("GET /api/projects", optionalAuthMW(httputil.Wrap(projectsHandler.ListProjects)))
+	mux.Handle("GET /api/projects/{id}", optionalAuthMW(httputil.Wrap(projectsHandler.GetProject)))
 	mux.Handle("PUT /api/projects/{id}", authMW(httputil.Wrap(projectsHandler.UpdateProject)))
 	mux.Handle("PUT /api/projects/{id}/folder", authMW(httputil.Wrap(projectsHandler.MoveProject)))
 	mux.Handle("POST /api/projects/move-to-folder", authMW(httputil.Wrap(projectsHandler.MoveProjectsToFolder)))
+	mux.Handle("PUT /api/projects/reorder", authMW(httputil.Wrap(projectsHandler.ReorderProjects)))
 	mux.Handle("DELETE /api/projects/{id}", authMW(httputil.Wrap(projectsHandler.DeleteProject)))
 	mux.Handle("PUT /api/projects/{id}/cover", authMW(httputil.Wrap(projectsHandler.UploadProjectCover)))
 	mux.Handle("DELETE /api/projects/{id}/cover", authMW(httputil.Wrap(projectsHandler.DeleteProjectCover)))
@@ -341,27 +351,27 @@ func main() {
 	mux.Handle("GET /api/projects/{id}/export", authMW(httputil.Wrap(projectsHandler.ExportProject)))
 
 	mux.Handle("POST /api/folders", authMW(httputil.Wrap(foldersHandler.CreateFolder)))
-	mux.Handle("GET /api/folders", authMW(httputil.Wrap(foldersHandler.ListFolders)))
-	mux.Handle("GET /api/folders/all", authMW(httputil.Wrap(foldersHandler.ListAllFolders)))
-	mux.Handle("GET /api/folders/{id}", authMW(httputil.Wrap(foldersHandler.GetFolder)))
-	mux.Handle("GET /api/folders/{id}/contents", authMW(httputil.Wrap(foldersHandler.GetFolderContents)))
+	mux.Handle("GET /api/folders", optionalAuthMW(httputil.Wrap(foldersHandler.ListFolders)))
+	mux.Handle("GET /api/folders/all", optionalAuthMW(httputil.Wrap(foldersHandler.ListAllFolders)))
+	mux.Handle("GET /api/folders/{id}", optionalAuthMW(httputil.Wrap(foldersHandler.GetFolder)))
+	mux.Handle("GET /api/folders/{id}/contents", optionalAuthMW(httputil.Wrap(foldersHandler.GetFolderContents)))
 	mux.Handle("PUT /api/folders/{id}", authMW(httputil.Wrap(foldersHandler.UpdateFolder)))
 	mux.Handle("POST /api/folders/{id}/empty", authMW(httputil.Wrap(foldersHandler.EmptyFolder)))
 	mux.Handle("DELETE /api/folders/{id}", authMW(httputil.Wrap(foldersHandler.DeleteFolder)))
 
 	mux.Handle("POST /api/library/upload", authMW(httputil.Wrap(tracksHandler.UploadTrack)))
 	mux.Handle("POST /api/tracks/reorder", authMW(httputil.Wrap(tracksHandler.UpdateTracksOrder)))
-	mux.Handle("GET /api/tracks", authMW(httputil.Wrap(tracksHandler.ListTracks)))
-	mux.Handle("GET /api/tracks/search", authMW(httputil.Wrap(tracksHandler.SearchTracks)))
-	mux.Handle("GET /api/tracks/{id}", authMW(httputil.Wrap(tracksHandler.GetTrack)))
+	mux.Handle("GET /api/tracks", optionalAuthMW(httputil.Wrap(tracksHandler.ListTracks)))
+	mux.Handle("GET /api/tracks/search", optionalAuthMW(httputil.Wrap(tracksHandler.SearchTracks)))
+	mux.Handle("GET /api/tracks/{id}", optionalAuthMW(httputil.Wrap(tracksHandler.GetTrack)))
 	mux.Handle("PUT /api/tracks/{id}", authMW(httputil.Wrap(tracksHandler.UpdateTrack)))
 	mux.Handle("DELETE /api/tracks/{id}", authMW(httputil.Wrap(tracksHandler.DeleteTrack)))
 	mux.Handle("POST /api/tracks/{id}/duplicate", authMW(httputil.Wrap(tracksHandler.DuplicateTrack)))
 
-	mux.Handle("GET /api/tracks/{track_id}/versions", authMW(httputil.Wrap(versionsHandler.ListVersions)))
+	mux.Handle("GET /api/tracks/{track_id}/versions", optionalAuthMW(httputil.Wrap(versionsHandler.ListVersions)))
 	mux.Handle("POST /api/tracks/{track_id}/versions/upload", authMW(httputil.Wrap(versionsHandler.UploadVersion)))
 	mux.Handle("GET /api/tracks/{track_id}/versions/{id}/download", authMW(httputil.Wrap(versionsHandler.DownloadVersion)))
-	mux.Handle("GET /api/versions/{id}", authMW(httputil.Wrap(versionsHandler.GetVersion)))
+	mux.Handle("GET /api/versions/{id}", optionalAuthMW(httputil.Wrap(versionsHandler.GetVersion)))
 	mux.Handle("PUT /api/versions/{id}", authMW(httputil.Wrap(versionsHandler.UpdateVersion)))
 	mux.Handle("POST /api/versions/{id}/activate", authMW(httputil.Wrap(versionsHandler.ActivateVersion)))
 	mux.Handle("DELETE /api/versions/{id}", authMW(httputil.Wrap(versionsHandler.DeleteVersion)))
@@ -391,8 +401,8 @@ func main() {
 	mux.Handle("GET /api/tracks/{id}/share-users", authMW(httputil.Wrap(sharingHandler.ListTrackShareUsers)))
 	mux.Handle("PUT /api/user-shares/projects/{shareId}", authMW(httputil.Wrap(sharingHandler.UpdateProjectSharePermissions)))
 	mux.Handle("PUT /api/user-shares/tracks/{shareId}", authMW(httputil.Wrap(sharingHandler.UpdateTrackSharePermissions)))
-	mux.Handle("GET /api/projects/shared-with-me", authMW(httputil.Wrap(sharingHandler.ListProjectsSharedWithMe)))
-	mux.Handle("GET /api/tracks/shared-with-me", authMW(httputil.Wrap(sharingHandler.ListTracksSharedWithMe)))
+	mux.Handle("GET /api/projects/shared-with-me", optionalAuthMW(httputil.Wrap(sharingHandler.ListProjectsSharedWithMe)))
+	mux.Handle("GET /api/tracks/shared-with-me", optionalAuthMW(httputil.Wrap(sharingHandler.ListTracksSharedWithMe)))
 	mux.Handle("DELETE /api/user-shares/projects/{id}", authMW(httputil.Wrap(sharingHandler.RevokeProjectShare)))
 	mux.Handle("DELETE /api/user-shares/tracks/{id}", authMW(httputil.Wrap(sharingHandler.RevokeTrackShare)))
 	mux.Handle("DELETE /api/projects/{id}/leave", authMW(httputil.Wrap(sharingHandler.LeaveSharedProject)))
@@ -402,17 +412,22 @@ func main() {
 	mux.Handle("PUT /api/shared-tracks/{id}/organize", authMW(httputil.Wrap(organizationHandler.OrganizeSharedTrack)))
 	mux.Handle("POST /api/organize/bulk", authMW(httputil.Wrap(organizationHandler.BulkOrganize)))
 
-	mux.Handle("GET /api/tracks/{trackId}/notes", authMW(httputil.Wrap(notesHandler.GetTrackNotes)))
+	mux.Handle("GET /api/tracks/{trackId}/notes", optionalAuthMW(httputil.Wrap(notesHandler.GetTrackNotes)))
 	mux.Handle("PUT /api/tracks/{trackId}/notes", authMW(httputil.Wrap(notesHandler.UpsertTrackNote)))
-	mux.Handle("GET /api/projects/{projectId}/notes", authMW(httputil.Wrap(notesHandler.GetProjectNotes)))
+	mux.Handle("GET /api/projects/{projectId}/notes", optionalAuthMW(httputil.Wrap(notesHandler.GetProjectNotes)))
 	mux.Handle("PUT /api/projects/{projectId}/notes", authMW(httputil.Wrap(notesHandler.UpsertProjectNote)))
 	mux.Handle("DELETE /api/notes/{noteId}", authMW(httputil.Wrap(notesHandler.DeleteNote)))
 
 	mux.Handle("GET /api/ws", authMW(http.HandlerFunc(wsHandler.HandleConnection)))
 	mux.Handle("GET /api/ws/collaborate", authMW(http.HandlerFunc(collaborationHandler.HandleCollaboration)))
 
-	mux.Handle("GET /api/media/stream/{id}", authMW(httputil.Wrap(mediaHandler.StreamURL)))
-	mux.Handle("GET /api/media/projects/{id}/cover", authMW(httputil.Wrap(mediaHandler.ProjectCoverURL)))
+	mux.Handle("GET /api/media/stream/{id}", optionalAuthMW(httputil.Wrap(mediaHandler.StreamURL)))
+	mux.Handle("GET /api/media/projects/{id}/cover", optionalAuthMW(httputil.Wrap(mediaHandler.ProjectCoverURL)))
+
+	mux.Handle("GET /api/artists/{name}", optionalAuthMW(httputil.Wrap(artistsHandler.GetArtist)))
+	mux.Handle("PUT /api/artists/{name}", authMW(httputil.Wrap(artistsHandler.UpdateArtist)))
+	mux.Handle("POST /api/artists/{name}/photo", authMW(httputil.Wrap(artistsHandler.UploadPhoto)))
+	mux.Handle("GET /api/artists/{name}/photo", optionalAuthMW(httputil.Wrap(artistsHandler.GetPhoto)))
 
 	mux.Handle("/", frontendHandler)
 
@@ -427,6 +442,7 @@ func main() {
 			"/api/auth/check-users",
 			"/api/share/",
 			"/api/health",
+			"/api/projects/import/untitled/preview",
 		},
 	})
 
@@ -435,7 +451,7 @@ func main() {
 	)
 
 	server := &http.Server{
-		Addr:         fmt.Sprintf(":%s", config.Port),
+		Addr:         fmt.Sprintf("0.0.0.0:%s", config.Port),
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 0,

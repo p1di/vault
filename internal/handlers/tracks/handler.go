@@ -68,8 +68,13 @@ type TrackAccessResult struct {
 
 func CheckTrackAccess(ctx context.Context, db *db.DB, trackID int64, projectID int64, userID int64) (TrackAccessResult, error) {
 	result := TrackAccessResult{}
+
 	project, err := db.GetProjectByID(ctx, projectID)
-	if err == nil && project.UserID == userID {
+	if err != nil {
+		return result, err
+	}
+
+	if userID > 0 && project.UserID == userID {
 		result.HasAccess = true
 		result.CanEdit = true
 		result.CanDownload = true
@@ -77,36 +82,47 @@ func CheckTrackAccess(ctx context.Context, db *db.DB, trackID int64, projectID i
 		return result, nil
 	}
 
-	trackShare, err := db.Queries.GetUserTrackShare(ctx, sqlc.GetUserTrackShareParams{
-		TrackID:  trackID,
-		SharedTo: userID,
-	})
-	if err == nil {
-		result.HasAccess = true
-		result.CanEdit = trackShare.CanEdit
-		result.CanDownload = trackShare.CanDownload
+	if project.VisibilityStatus == "private" {
+		if userID == 0 {
+			result.HasAccess = false
+			return result, nil
+		}
+
+		trackShare, err := db.Queries.GetUserTrackShare(ctx, sqlc.GetUserTrackShareParams{
+			TrackID:  trackID,
+			SharedTo: userID,
+		})
+		if err == nil {
+			result.HasAccess = true
+			result.CanEdit = trackShare.CanEdit
+			result.CanDownload = trackShare.CanDownload
+			return result, nil
+		}
+
+		projectShare, err := db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
+			ProjectID: projectID,
+			SharedTo:  userID,
+		})
+		if err == nil {
+			result.HasAccess = true
+			result.CanEdit = projectShare.CanEdit
+			result.CanDownload = projectShare.CanDownload
+			return result, nil
+		}
+
 		return result, nil
 	}
 
-	projectShare, err := db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
-		ProjectID: projectID,
-		SharedTo:  userID,
-	})
-	if err == nil {
-		result.HasAccess = true
-		result.CanEdit = projectShare.CanEdit
-		result.CanDownload = projectShare.CanDownload
-		return result, nil
-	}
-
+	// Project is public: anyone with the link can access
+	result.HasAccess = true
+	result.CanEdit = false
+	result.CanDownload = project.AllowDownloads
+	result.IsProjectOwner = false
 	return result, nil
 }
 
 func (h *TracksHandler) ListTracks(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
-	}
+	userID, _ := httputil.RequireUserID(r)
 
 	projectIDStr := r.URL.Query().Get("project_id")
 	ctx := r.Context()
@@ -136,19 +152,26 @@ func (h *TracksHandler) ListTracks(w http.ResponseWriter, r *http.Request) error
 			return apperr.NewNotFound("project not found")
 		}
 
-		canAccess := project.UserID == int64(userID)
-		if !canAccess {
-			_, err := h.db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
-				ProjectID: project.ID,
-				SharedTo:  int64(userID),
-			})
-			if err != sql.ErrNoRows {
-				canAccess = true
+		canAccess := false
+		if userID > 0 && project.UserID == int64(userID) {
+			canAccess = true
+		} else if project.VisibilityStatus == "private" {
+			if userID > 0 {
+				_, err := h.db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
+					ProjectID: project.ID,
+					SharedTo:  int64(userID),
+				})
+				if err != sql.ErrNoRows {
+					canAccess = true
+				}
 			}
+		} else {
+			// Non-private: link-accessible to guests and users
+			canAccess = true
 		}
 
 		if !canAccess {
-			return apperr.NewForbidden("access denied")
+			return apperr.NewForbidden("This project is private")
 		}
 
 		dbTracks, err := h.db.Queries.ListTracksWithDetailsByProjectID(ctx, project.ID)
@@ -157,7 +180,7 @@ func (h *TracksHandler) ListTracks(w http.ResponseWriter, r *http.Request) error
 		}
 
 		var projectShare *sqlc.UserProjectShare
-		if project.UserID != int64(userID) {
+		if userID > 0 && project.UserID != int64(userID) {
 			share, err := h.db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
 				ProjectID: project.ID,
 				SharedTo:  int64(userID),
@@ -167,8 +190,16 @@ func (h *TracksHandler) ListTracks(w http.ResponseWriter, r *http.Request) error
 			}
 		}
 
-		response = convertTracksWithDetailsWithPermissions(dbTracks, int64(userID), project.UserID == int64(userID), projectShare)
+		var projectAuthor *string
+		if project.AuthorOverride.Valid && project.AuthorOverride.String != "" {
+			projectAuthor = &project.AuthorOverride.String
+		}
+
+		response = convertTracksWithDetailsWithPermissions(dbTracks, int64(userID), userID > 0 && project.UserID == int64(userID), projectShare, projectAuthor)
 	} else {
+		if userID == 0 {
+			return httputil.OKResult(w, []shared.TrackListResponse{})
+		}
 		dbTracks, err := h.db.ListTracksByUser(ctx, int64(userID))
 		if err != nil {
 			return apperr.NewInternal("failed to query tracks", err)
@@ -180,9 +211,10 @@ func (h *TracksHandler) ListTracks(w http.ResponseWriter, r *http.Request) error
 }
 
 func (h *TracksHandler) SearchTracks(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	effectiveUserID := int64(userID)
+	if effectiveUserID == 0 {
+		effectiveUserID = h.db.GetDefaultUserID(r.Context())
 	}
 
 	query := r.URL.Query().Get("q")
@@ -197,7 +229,7 @@ func (h *TracksHandler) SearchTracks(w http.ResponseWriter, r *http.Request) err
 	ctx := r.Context()
 
 	dbTracks, err := h.db.Queries.SearchTracksAccessibleByUser(ctx, sqlc.SearchTracksAccessibleByUserParams{
-		UserID:      int64(userID),
+		UserID:      effectiveUserID,
 		SearchQuery: query,
 		LimitCount:  limit,
 	})
@@ -210,10 +242,7 @@ func (h *TracksHandler) SearchTracks(w http.ResponseWriter, r *http.Request) err
 }
 
 func (h *TracksHandler) GetTrack(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
-	}
+	userID, _ := httputil.RequireUserID(r)
 
 	publicID := r.PathValue("id")
 
@@ -256,10 +285,14 @@ func (h *TracksHandler) GetTrack(w http.ResponseWriter, r *http.Request) error {
 	if response.Artist != nil && *response.Artist != "" {
 		artistName = response.Artist
 	}
-	if artistName == nil && err == nil {
-		projectOwner, err := h.db.Queries.GetUserByID(ctx, project.UserID)
-		if err == nil {
-			artistName = &projectOwner.Username
+	if (artistName == nil || *artistName == "") && err == nil {
+		if project.AuthorOverride.Valid && project.AuthorOverride.String != "" {
+			artistName = &project.AuthorOverride.String
+		} else {
+			projectOwner, err := h.db.Queries.GetUserByID(ctx, project.UserID)
+			if err == nil {
+				artistName = &projectOwner.Username
+			}
 		}
 	}
 
@@ -351,8 +384,20 @@ func (h *TracksHandler) UpdateTrack(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	artist := currentTrack.Artist
+	var updatedArtistTag *string
 	if req.Artist != nil {
-		artist = sql.NullString{String: *req.Artist, Valid: true}
+		trimmed := strings.TrimSpace(*req.Artist)
+		if trimmed == "" {
+			artist = sql.NullString{}
+			fallback := ""
+			if proj, pErr := h.db.GetProjectByID(ctx, currentTrack.ProjectID); pErr == nil && proj.AuthorOverride.Valid {
+				fallback = strings.TrimSpace(proj.AuthorOverride.String)
+			}
+			updatedArtistTag = &fallback
+		} else {
+			artist = sql.NullString{String: trimmed, Valid: true}
+			updatedArtistTag = &trimmed
+		}
 	}
 
 	album := currentTrack.Album
@@ -404,6 +449,40 @@ func (h *TracksHandler) UpdateTrack(w http.ResponseWriter, r *http.Request) erro
 	})
 	if err := httputil.HandleDBError(err, "track not found", "failed to update track"); err != nil {
 		return err
+	}
+
+	if req.Lyrics != nil {
+		var lyricVal interface{}
+		trimmed := strings.TrimSpace(*req.Lyrics)
+		if trimmed != "" {
+			lyricVal = trimmed
+			track.Lyrics = sql.NullString{String: trimmed, Valid: true}
+		} else {
+			track.Lyrics = sql.NullString{}
+		}
+		_, _ = h.db.ExecContext(ctx, "UPDATE tracks SET lyrics = ? WHERE id = ?", lyricVal, currentTrack.ID)
+	}
+
+	if updatedArtistTag != nil {
+		artistStr := *updatedArtistTag
+		go func(tid int64, tagArtist string) {
+			rows, qErr := h.db.QueryContext(context.Background(), `
+				SELECT DISTINCT tf.file_path
+				FROM track_files tf
+				JOIN track_versions tv ON tf.version_id = tv.id
+				WHERE tv.track_id = ?
+			`, tid)
+			if qErr != nil {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var fp string
+				if err := rows.Scan(&fp); err == nil && fp != "" {
+					_ = transcoding.UpdateAudioArtist(fp, tagArtist)
+				}
+			}
+		}(track.ID, artistStr)
 	}
 
 	return httputil.OKResult(w, convertTrack(track))

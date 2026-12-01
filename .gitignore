@@ -1,5 +1,8 @@
 bin/
 /server
+/server_test
+/server_next
+*.pem
 tmp/
 *.exe
 *.exe~

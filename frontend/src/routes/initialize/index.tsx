@@ -202,7 +202,7 @@ function InitializePage() {
             <div className="space-y-2">
               <Label
                 htmlFor="instanceName"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 instance name (optional)
@@ -224,7 +224,7 @@ function InitializePage() {
                 disabled={isLoading}
                 placeholder="vault"
                 className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -235,7 +235,7 @@ function InitializePage() {
             <div className="space-y-2">
               <Label
                 htmlFor="username"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 username
@@ -256,7 +256,7 @@ function InitializePage() {
                 }}
                 disabled={isLoading}
                 className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -267,7 +267,7 @@ function InitializePage() {
             <div className="space-y-2">
               <Label
                 htmlFor="email"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 email
@@ -288,7 +288,7 @@ function InitializePage() {
                 }}
                 disabled={isLoading}
                 className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -299,7 +299,7 @@ function InitializePage() {
             <div className="space-y-2">
               <Label
                 htmlFor="password"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 password
@@ -319,8 +319,8 @@ function InitializePage() {
                   }
                 }}
                 disabled={isLoading}
-                className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                className="border-[#353333]/50 text-white text-2xl tracking-widest placeholder:text-lg placeholder:tracking-normal
+                md:text-2xl placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",

@@ -1,6 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { Project, UpdateProjectRequest } from '../types/api'
 import * as projectsApi from '../api/projects'
+import { getOfflineProject, getOfflineProjects } from '../lib/offlineStorage'
+import { saveBlobToDevice } from '../lib/localDownload'
 
 export const projectKeys = {
   all: ['projects'] as const,
@@ -10,18 +12,56 @@ export const projectKeys = {
   detail: (id: string) => [...projectKeys.details(), id] as const,
 }
 
+function getOfflineFallbackProjects(folderId?: number | 'root'): Project[] {
+  const offline = getOfflineProjects()
+  if (typeof folderId === 'number') {
+    return offline.filter((p) => p.folder_id === folderId)
+  }
+  return offline
+}
+
 /** @param folderId - If 'root', returns root-level projects. If number, returns projects in that folder. If undefined, returns all. */
-export function useProjects(folderId?: number | 'root') {
+export function useProjects(folderId?: number | 'root', options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: projectKeys.list(folderId),
-    queryFn: () => projectsApi.getProjects(folderId),
+    queryFn: async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offline = getOfflineFallbackProjects(folderId)
+        if (offline.length > 0) return offline
+      }
+      try {
+        return await projectsApi.getProjects(folderId)
+      } catch (err) {
+        const status = (err as any)?.status ?? (err as any)?.response?.status ?? 0
+        const offline = getOfflineFallbackProjects(folderId)
+        if ((status === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) && offline.length > 0) {
+          return offline
+        }
+        throw err
+      }
+    },
+    enabled: options?.enabled ?? true,
   })
 }
 
 export function useProject(id: string | undefined) {
   return useQuery({
     queryKey: projectKeys.detail(id as string),
-    queryFn: () => projectsApi.getProject(id as string),
+    queryFn: async () => {
+      if (id && typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offline = getOfflineProject(id)
+        if (offline) return offline
+      }
+      try {
+        return await projectsApi.getProject(id as string)
+      } catch (err) {
+        if (id) {
+          const offline = getOfflineProject(id)
+          if (offline) return offline
+        }
+        throw err
+      }
+    },
     enabled: !!id,
   })
 }
@@ -66,6 +106,9 @@ export function useUpdateProject() {
     onSettled: (_data, _error, { id }) => {
       queryClient.invalidateQueries({ queryKey: projectKeys.detail(id) })
       queryClient.invalidateQueries({ queryKey: projectKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: ["tracks"] })
+      queryClient.invalidateQueries({ queryKey: ["project-tracks"] })
+      queryClient.invalidateQueries({ queryKey: ["plain-tracks"] })
     },
   })
 }
@@ -146,16 +189,8 @@ export function useExportProject() {
   return useMutation({
     mutationFn: async ({ id, projectName }: { id: string; projectName: string }) => {
       const blob = await projectsApi.exportProject(id)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${projectName}.zip`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      URL.revokeObjectURL(url)
-
-      return blob
+      const { savedPath } = await saveBlobToDevice(blob, `${projectName}.zip`)
+      return { blob, savedPath }
     },
   })
 }
@@ -182,4 +217,16 @@ export function usePrefetchProjects() {
       queryFn: () => projectsApi.getProjects(),
     })
   }
+}
+
+export function useReorderProjects() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (items: projectsApi.ReorderProjectItem[]) => projectsApi.reorderProjects(items),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: ['folders'] })
+    },
+  })
 }

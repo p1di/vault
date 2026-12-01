@@ -292,7 +292,9 @@ SELECT
     CASE WHEN EXISTS (
         SELECT 1 FROM user_project_shares ups
         WHERE ups.project_id = p.id
-    ) THEN 1 ELSE 0 END as is_shared
+    ) THEN 1 ELSE 0 END as is_shared,
+    p.streaming_links,
+    p.release_date
 FROM projects p
 WHERE p.public_id = ?
 `
@@ -324,6 +326,8 @@ type GetProjectByPublicIDNoFilterRow struct {
 	CustomOrder             int64          `json:"custom_order"`
 	CoverProcessed          sql.NullBool   `json:"cover_processed"`
 	IsShared                int64          `json:"is_shared"`
+	StreamingLinks          sql.NullString `json:"streaming_links"`
+	ReleaseDate             sql.NullString `json:"release_date"`
 }
 
 func (q *Queries) GetProjectByPublicIDNoFilter(ctx context.Context, publicID string) (GetProjectByPublicIDNoFilterRow, error) {
@@ -356,6 +360,8 @@ func (q *Queries) GetProjectByPublicIDNoFilter(ctx context.Context, publicID str
 		&i.CustomOrder,
 		&i.CoverProcessed,
 		&i.IsShared,
+		&i.StreamingLinks,
+		&i.ReleaseDate,
 	)
 	return i, err
 }
@@ -367,7 +373,7 @@ SELECT
 FROM projects p
 JOIN users u ON p.user_id = u.id
 WHERE p.user_id = ?
-ORDER BY p.created_at DESC
+ORDER BY p.custom_order ASC, p.created_at DESC
 `
 
 type ListProjectsByUserRow struct {
@@ -456,7 +462,7 @@ SELECT
 FROM projects p
 JOIN users u ON p.user_id = u.id
 WHERE p.user_id = ? AND p.folder_id IS NULL
-ORDER BY p.created_at ASC
+ORDER BY p.custom_order ASC, p.created_at ASC
 `
 
 type ListRootProjectsRow struct {

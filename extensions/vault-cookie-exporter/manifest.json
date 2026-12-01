@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Vault Cookie Exporter",
+  "version": "1.0.0",
+  "description": "Export browser cookies locally as Cookie header string (for Bungleware Vault / curl), Netscape cookies.txt, or JSON.",
+  "permissions": [
+    "cookies",
+    "activeTab",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_title": "Export Cookies",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

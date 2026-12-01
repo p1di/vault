@@ -76,4 +76,4 @@ SELECT
 FROM projects p
 JOIN users u ON p.user_id = u.id
 WHERE p.folder_id = ? AND p.user_id = ?
-ORDER BY p.folder_added_at ASC;
+ORDER BY p.custom_order ASC, p.folder_added_at ASC;

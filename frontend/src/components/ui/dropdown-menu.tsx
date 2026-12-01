@@ -3,11 +3,87 @@ import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { acquireScrollLock, ensureBodyInteractive } from "@/lib/scrollLock";
+import { useBottomSheetDrag } from "@/hooks/useBottomSheetDrag";
+
+const DropdownOpenContext = React.createContext<{
+  isOpen: boolean;
+  closeMenu: () => void;
+}>({
+  isOpen: false,
+  closeMenu: () => {},
+});
+
+function useIsMobileViewport() {
+  const [isMobile, setIsMobile] = React.useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false,
+  );
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const update = () => setIsMobile(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  return isMobile;
+}
 
 function DropdownMenu({
+  modal,
+  open: controlledOpen,
+  defaultOpen,
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />;
+  const [internalOpen, setInternalOpen] = React.useState(Boolean(defaultOpen));
+  const isOpen = controlledOpen !== undefined ? controlledOpen : internalOpen;
+
+  const handleOpenChange = React.useCallback(
+    (next: boolean) => {
+      if (controlledOpen === undefined) {
+        setInternalOpen(next);
+      }
+      if (!next) {
+        // Ensure Radix/touch handlers never leave body locked or unscrollable in list view
+        requestAnimationFrame(() => ensureBodyInteractive());
+      }
+      onOpenChange?.(next);
+    },
+    [controlledOpen, onOpenChange],
+  );
+
+  const closeMenu = React.useCallback(() => {
+    handleOpenChange(false);
+  }, [handleOpenChange]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const release = acquireScrollLock();
+    return () => {
+      release();
+      ensureBodyInteractive();
+    };
+  }, [isOpen]);
+
+  const ctxValue = React.useMemo(
+    () => ({ isOpen, closeMenu }),
+    [isOpen, closeMenu],
+  );
+
+  return (
+    <DropdownOpenContext.Provider value={ctxValue}>
+      <DropdownMenuPrimitive.Root
+        data-slot="dropdown-menu"
+        modal={modal ?? false}
+        open={isOpen}
+        onOpenChange={handleOpenChange}
+        {...props}
+      />
+    </DropdownOpenContext.Provider>
+  );
 }
 
 function DropdownMenuPortal({
@@ -19,11 +95,26 @@ function DropdownMenuPortal({
 }
 
 function DropdownMenuTrigger({
+  onClick,
+  onPointerDown,
+  onTouchStart,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Trigger>) {
   return (
     <DropdownMenuPrimitive.Trigger
       data-slot="dropdown-menu-trigger"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        onPointerDown?.(e);
+      }}
+      onTouchStart={(e) => {
+        e.stopPropagation();
+        onTouchStart?.(e);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.(e);
+      }}
       {...props}
     />
   );
@@ -32,19 +123,102 @@ function DropdownMenuTrigger({
 function DropdownMenuContent({
   className,
   sideOffset = 4,
+  children,
+  style,
+  onClick,
+  onPointerDown,
+  onTouchStart,
+  onPointerDownOutside,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+  const isMobile = useIsMobileViewport();
+  const { isOpen, closeMenu } = React.useContext(DropdownOpenContext);
+  const openedAtRef = React.useRef(0);
+  const sheetDrag = useBottomSheetDrag({
+    isOpen: isMobile && isOpen,
+    onClose: closeMenu,
+  });
+
+  React.useEffect(() => {
+    if (isOpen) {
+      openedAtRef.current = performance.now();
+    }
+  }, [isOpen]);
+
   return (
     <DropdownMenuPrimitive.Portal>
-      <DropdownMenuPrimitive.Content
-        data-slot="dropdown-menu-content"
-        sideOffset={sideOffset}
-        className={cn(
-          "bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border p-1 shadow-md",
-          className
+      <>
+        {isMobile && isOpen && (
+          <div
+            data-mobile-sheet-backdrop="true"
+            aria-hidden="true"
+            className="fixed inset-0 z-[1490] bg-black/60 touch-none overscroll-none animate-in fade-in-0 duration-150 sm:hidden"
+            style={{ opacity: sheetDrag.backdropOpacity }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (performance.now() - openedAtRef.current < 320) return;
+              sheetDrag.animateClose();
+            }}
+          />
         )}
-        {...props}
-      />
+        <DropdownMenuPrimitive.Content
+          data-slot="dropdown-menu-content"
+          data-mobile-sheet={isMobile ? "true" : undefined}
+          sideOffset={isMobile ? 0 : sideOffset}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            onPointerDown?.(e);
+          }}
+          onTouchStart={(e) => {
+            e.stopPropagation();
+            onTouchStart?.(e);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClick?.(e);
+          }}
+          onPointerDownOutside={(e) => {
+            if (isMobile) e.preventDefault();
+            onPointerDownOutside?.(e);
+          }}
+          onInteractOutside={(e) => {
+            if (isMobile) e.preventDefault();
+            onInteractOutside?.(e);
+          }}
+          style={
+            isMobile
+              ? {
+                  ...style,
+                  ...sheetDrag.sheetStyle,
+                  width: "100vw",
+                  maxWidth: "100vw",
+                }
+              : style
+          }
+          className={cn(
+            "bg-popover text-popover-foreground z-50 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y hide-scrollbar border shadow-md",
+            !isMobile &&
+              "max-h-(--radix-dropdown-menu-content-available-height) min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) rounded-xl p-1 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 duration-150",
+            className,
+            isMobile &&
+              "fixed inset-x-0 bottom-0 z-[1500] !w-screen !max-w-none max-h-[75dvh] rounded-t-[28px] rounded-b-none border-x-0 border-b-0 bg-[#191919] border-[#353333] px-3 pt-1 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] shadow-2xl animate-mobile-sheet-in will-change-transform",
+          )}
+          {...props}
+        >
+          {isMobile && (
+            <div
+              {...sheetDrag.handleProps}
+              className="w-full pt-2.5 pb-3 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+            >
+              <div className="h-1.5 w-11 rounded-full bg-white/30" />
+            </div>
+          )}
+          {children}
+        </DropdownMenuPrimitive.Content>
+      </>
     </DropdownMenuPrimitive.Portal>
   );
 }

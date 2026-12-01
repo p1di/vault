@@ -15,11 +15,13 @@ interface TrackDetailsData {
   active_version_id?: number | null;
   waveform?: string | null;
   visibility_status?: VisibilityStatus;
+  lyrics?: string | null;
 }
 
 interface ProjectModalsProps {
   // Track details modal
   selectedTrack: Track | null;
+  trackNumber?: number;
   trackDetailsData: TrackDetailsData | null;
   isModalOpen: boolean;
   onCloseModal: () => void;
@@ -60,6 +62,7 @@ interface ProjectModalsProps {
 
 export function ProjectModals({
   selectedTrack,
+  trackNumber,
   trackDetailsData,
   isModalOpen,
   onCloseModal,
@@ -100,6 +103,7 @@ export function ProjectModals({
           onUpdate={onTrackUpdate}
           projectName={project.name}
           artist={selectedTrack.artist}
+          projectArtist={project.author_override}
           coverUrl={projectCoverImage}
           projectId={project.public_id}
           projectCoverUrl={project.cover_url ?? undefined}
@@ -108,6 +112,7 @@ export function ProjectModals({
           isInSharedProject={isInSharedProject}
           projectAllowsDownloads={projectAllowsDownloads}
           onOpenNotes={() => onOpenNotes(selectedTrack)}
+          trackNumber={trackNumber}
         />
       )}
 

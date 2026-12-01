@@ -1,9 +1,7 @@
 import { useEffect, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { trackKeys } from './useTracks'
-import { env } from '@/env'
-
-const API_BASE_URL = env.VITE_API_URL || ''
+import { getApiBaseUrl } from '@/lib/serverUrl'
 
 interface WSMessage {
   type: string
@@ -32,6 +30,19 @@ export function useWebSocket(enabled: boolean = true) {
 
   useEffect(() => {
     if (!enabled) {
+      isIntentionalDisconnect = true
+      if (globalConnectTimeout) {
+        clearTimeout(globalConnectTimeout)
+        globalConnectTimeout = null
+      }
+      if (globalReconnectTimeout) {
+        clearTimeout(globalReconnectTimeout)
+        globalReconnectTimeout = null
+      }
+      if (globalWs) {
+        globalWs.close(1000, 'Disabled')
+        globalWs = null
+      }
       return
     }
 
@@ -42,10 +53,16 @@ export function useWebSocket(enabled: boolean = true) {
         return
       }
 
-		const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-		const wsHost = API_BASE_URL
-			? new URL(API_BASE_URL).host
-			: window.location.host
+		const apiBaseUrl = getApiBaseUrl()
+		const wsUrlObj = apiBaseUrl ? new URL(apiBaseUrl) : null
+		const wsProtocol = wsUrlObj
+			? wsUrlObj.protocol === 'https:'
+				? 'wss:'
+				: 'ws:'
+			: window.location.protocol === 'https:'
+				? 'wss:'
+				: 'ws:'
+		const wsHost = wsUrlObj ? wsUrlObj.host : window.location.host
 		const wsUrl = `${wsProtocol}//${wsHost}/api/ws`
 
       const ws = new WebSocket(wsUrl)
@@ -111,10 +128,16 @@ export function useWebSocket(enabled: boolean = true) {
     disconnect()
     isIntentionalDisconnect = false
     setTimeout(() => {
-		const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-		const wsHost = API_BASE_URL
-			? new URL(API_BASE_URL).host
-			: window.location.host
+		const apiBaseUrl = getApiBaseUrl()
+		const wsUrlObj = apiBaseUrl ? new URL(apiBaseUrl) : null
+		const wsProtocol = wsUrlObj
+			? wsUrlObj.protocol === 'https:'
+				? 'wss:'
+				: 'ws:'
+			: window.location.protocol === 'https:'
+				? 'wss:'
+				: 'ws:'
+		const wsHost = wsUrlObj ? wsUrlObj.host : window.location.host
 		const wsUrl = `${wsProtocol}//${wsHost}/api/ws`
 
       globalWs = new WebSocket(wsUrl)

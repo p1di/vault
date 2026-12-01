@@ -1,9 +1,16 @@
-import { get, post, put, del, getCSRFToken } from './client'
+import { get, post, put, del, getCSRFToken, getStoredAccessToken } from './client'
 import { getProjectCoverUrl } from './media'
 import type { Project, CreateProjectRequest, UpdateProjectRequest, MoveProjectRequest } from '../types/api'
-import { env } from '../env'
+import { getApiBaseUrl } from '../lib/serverUrl'
 
-const API_BASE_URL = env.VITE_API_URL || ''
+function getAuthMutationHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const csrf = getCSRFToken()
+  if (csrf) headers['X-CSRF-Token'] = csrf
+  const token = getStoredAccessToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  return headers
+}
 
 export async function getProjects(folderId?: number | 'root'): Promise<Project[]> {
   const params = folderId !== undefined ? `?folder_id=${folderId}` : ''
@@ -59,10 +66,10 @@ export async function moveProjectsToFolder(
 export async function uploadProjectCover(id: string, file: File): Promise<Project> {
 	const formData = new FormData()
 	formData.append('cover', file)
-	const response = await fetch(`${API_BASE_URL}/api/projects/${id}/cover`, {
+	const response = await fetch(`${getApiBaseUrl()}/api/projects/${id}/cover`, {
 		method: 'PUT',
 		credentials: 'include',
-		headers: getCSRFToken() ? { 'X-CSRF-Token': getCSRFToken() as string } : {},
+		headers: getAuthMutationHeaders(),
 		body: formData,
 	})
 
@@ -75,10 +82,10 @@ export async function uploadProjectCover(id: string, file: File): Promise<Projec
 }
 
 export async function deleteProjectCover(id: string): Promise<Project> {
-	const response = await fetch(`${API_BASE_URL}/api/projects/${id}/cover`, {
+	const response = await fetch(`${getApiBaseUrl()}/api/projects/${id}/cover`, {
 		method: 'DELETE',
 		credentials: 'include',
-		headers: getCSRFToken() ? { 'X-CSRF-Token': getCSRFToken() as string } : {},
+		headers: getAuthMutationHeaders(),
 	})
 
   if (!response.ok) {
@@ -97,7 +104,7 @@ export async function fetchProjectCover(
   size?: CoverSize
 ): Promise<Blob> {
 	if (coverUrl?.startsWith('/api/share/')) {
-		let url = `${API_BASE_URL}${coverUrl}`
+		let url = `${getApiBaseUrl()}${coverUrl}`
 		if (size) {
 			const separator = url.includes('?') ? '&' : '?'
 			url = `${url}${separator}size=${size}`
@@ -110,7 +117,7 @@ export async function fetchProjectCover(
 	}
 
 	const signed = await getProjectCoverUrl(id, { size })
-	const response = await fetch(`${API_BASE_URL}${signed.url}`)
+	const response = await fetch(`${getApiBaseUrl()}${signed.url}`)
 
 	if (!response.ok) {
 		throw new Error('Failed to load cover art')
@@ -124,8 +131,10 @@ export async function duplicateProject(id: string): Promise<Project> {
 }
 
 export async function exportProject(id: string): Promise<Blob> {
-	const response = await fetch(`${API_BASE_URL}/api/projects/${id}/export`, {
+	const token = getStoredAccessToken()
+	const response = await fetch(`${getApiBaseUrl()}/api/projects/${id}/export`, {
 		credentials: 'include',
+		headers: token ? { Authorization: `Bearer ${token}` } : undefined,
 	})
 
   if (!response.ok) {
@@ -134,4 +143,75 @@ export async function exportProject(id: string): Promise<Blob> {
   }
 
   return response.blob()
+}
+
+export interface UntitledTrackInfo {
+  index: number
+  title: string
+  duration: number
+  raw_audio_url: string
+  ext: string
+}
+
+export interface UntitledProjectInfo {
+  id: string
+  title: string
+  artist: string
+  description: string
+  artwork_url: string
+  tracks: UntitledTrackInfo[]
+}
+
+export interface UntitledFolderPreview {
+  type: 'folder' | 'project'
+  title: string
+  slug?: string
+  username?: string
+  num_items?: number
+  authenticated?: boolean
+  needs_cookie?: boolean
+  message?: string
+  preview_artworks?: string[]
+  projects?: UntitledProjectInfo[]
+  // Single project fields:
+  id?: string
+  artist?: string
+  description?: string
+  artwork_url?: string
+  tracks?: UntitledTrackInfo[]
+}
+
+export interface UntitledImportInput {
+  url: string
+  cookie?: string
+  name?: string
+  public_id?: string
+  folder_id?: number | null
+}
+
+export interface UntitledImportResponse {
+  type: 'folder' | 'project'
+  folder_id?: number | null
+  projects: string[]
+  public_id: string
+  count: number
+  skipped_count?: number
+  total_count?: number
+}
+
+export async function previewUntitledProject(url: string, cookie?: string): Promise<UntitledFolderPreview> {
+  return post<UntitledFolderPreview>('/api/projects/import/untitled/preview', { url, cookie: cookie || undefined }, { requiresAuth: false })
+}
+
+export async function importUntitledProject(input: UntitledImportInput): Promise<UntitledImportResponse> {
+  return post<UntitledImportResponse>('/api/projects/import/untitled', input)
+}
+
+export interface ReorderProjectItem {
+  id: number
+  custom_order: number
+}
+
+export async function reorderProjects(projects: ReorderProjectItem[]): Promise<{ success: boolean }> {
+  return put<{ success: boolean }>('/api/projects/reorder', { projects })
 }

@@ -1,5 +1,4 @@
 import {
-  ChevronLeft,
   Link,
   FileText,
   AudioWaveform,
@@ -9,15 +8,27 @@ import {
   Copy,
   Trash2,
   Users,
+  Mic2,
+  Pencil,
+  CheckCircle2,
+  CloudDownload,
 } from "lucide-react";
+import { useOfflineDownloads } from "@/hooks/useOfflineDownloads";
 import { Button } from "@/components/ui/button";
+import ArtistTagInput from "@/components/ArtistTagInput";
+import { artistKeys } from "@/hooks/useArtists";
+import { formatArtists, parseArtists } from "@/lib/artists";
 import { cn } from "@/lib/utils";
 import { useEffect, useState, useMemo, useCallback, useRef, memo } from "react";
-import { useWebHaptics } from "web-haptics/react";
+import { useVaultHaptics } from "@/lib/haptics";
+import { acquireScrollLock } from "@/lib/scrollLock";
+import { useBottomSheetDrag } from "@/hooks/useBottomSheetDrag";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import TrackVersionsModal from "./TrackVersionsModal";
+import TrackLyricsModal from "./TrackLyricsModal";
 import { toast } from "@/routes/__root";
+import { saveBlobToDevice } from "@/lib/localDownload";
 import DeleteTrackModal from "./DeleteTrackModal";
 import MoveTrackModal from "./MoveTrackModal";
 import ShareModal from "./ShareModal";
@@ -48,10 +59,12 @@ interface TrackDetailsModalProps {
     active_version_id?: number | null;
     waveform?: string | null;
     visibility_status?: "private" | "invite_only" | "public";
+    lyrics?: string | null;
   };
   onUpdate?: () => void;
   projectName?: string;
   artist?: string | null;
+  projectArtist?: string | null;
   coverUrl?: string | null;
   projectId?: string;
   projectCoverUrl?: string | null;
@@ -65,6 +78,7 @@ interface TrackDetailsModalProps {
   projectAllowsDownloads?: boolean;
   initialModalState?: "details" | "versions" | "share";
   shouldFocusTitle?: boolean;
+  trackNumber?: number;
 }
 
 type ModalState = "closed" | "details" | "versions" | "share";
@@ -77,6 +91,7 @@ function TrackDetailsModal({
   onUpdate,
   projectName,
   artist,
+  projectArtist,
   coverUrl,
   projectId,
   projectCoverUrl,
@@ -90,6 +105,7 @@ function TrackDetailsModal({
   projectAllowsDownloads = true,
   initialModalState,
   shouldFocusTitle = false,
+  trackNumber,
 }: TrackDetailsModalProps) {
   const [modalState, setModalState] = useState<ModalState>("closed");
   const [localTrack, setLocalTrack] = useState(track);
@@ -98,10 +114,21 @@ function TrackDetailsModal({
   const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
   const [isMovingTrack, setIsMovingTrack] = useState(false);
   const [isDuplicatingTrack, setIsDuplicatingTrack] = useState(false);
+  const [isLyricsModalOpen, setIsLyricsModalOpen] = useState(false);
   const [trackTitle, setTrackTitle] = useState(track.title);
+  const [trackArtist, setTrackArtist] = useState(artist || "");
+  const [isEditingTrackArtist, setIsEditingTrackArtist] = useState(false);
   const [isTitleFocused, setIsTitleFocused] = useState(false);
   const [titleOverflows, setTitleOverflows] = useState(false);
-  const { addToQueue, currentTrack, stop } = useAudioPlayer();
+  const { addToQueue, currentTrack, stop, updateTrackMetadata } = useAudioPlayer();
+  const {
+    isTrackOffline,
+    downloadTrack: saveOfflineTrack,
+    removeTrackOffline,
+    downloadingIds,
+  } = useOfflineDownloads();
+  const isOffline = isTrackOffline(trackId, localTrack.active_version_id ?? null);
+  const isDownloadingOffline = downloadingIds.has(trackId);
   const queryClient = useQueryClient();
   const prevTrackIdRef = useRef(trackId);
   const closeTimeoutRef = useRef<number | null>(null);
@@ -151,6 +178,23 @@ function TrackDetailsModal({
     [],
   );
 
+  const handleSaveLyrics = useCallback(
+    async (newLyrics: string) => {
+      try {
+        await updateTrack(trackId, { lyrics: newLyrics });
+        setLocalTrack((prev) => ({ ...prev, lyrics: newLyrics }));
+        updateTrackMetadata(trackId, { lyrics: newLyrics });
+        queryClient.invalidateQueries({ queryKey: trackKeys.detail(trackId) });
+        if (onUpdate) onUpdate();
+        toast.success("Lyrics saved");
+      } catch (_err) {
+        toast.error("Failed to save lyrics");
+        throw _err;
+      }
+    },
+    [trackId, onUpdate, updateTrackMetadata, queryClient],
+  );
+
   useEffect(() => {
     if (isOpen && initialModalState) {
       setModalState(initialModalState);
@@ -182,12 +226,15 @@ function TrackDetailsModal({
 
       setLocalTrack(trackRef.current);
       setTrackTitle(trackRef.current.title);
+      setTrackArtist(artist || "");
+      setIsEditingTrackArtist(false);
     } else {
       setModalState("closed");
+      setIsEditingTrackArtist(false);
     }
 
     prevTrackIdRef.current = trackId;
-  }, [isOpen, trackId]);
+  }, [isOpen, trackId, artist]);
 
   useEffect(() => {
     return () => {
@@ -200,8 +247,9 @@ function TrackDetailsModal({
   useEffect(() => {
     if (modalState === "details") {
       setTrackTitle(localTrack.title);
+      setTrackArtist(artist || "");
     }
-  }, [modalState, localTrack.title]);
+  }, [modalState, localTrack.title, artist]);
 
   useEffect(() => {
     if (modalState === "details" && shouldFocusTitle && titleInputRef.current) {
@@ -222,14 +270,14 @@ function TrackDetailsModal({
       }
     };
 
-    if (modalState !== "closed") {
-      document.addEventListener("keydown", handleEscape);
-      document.body.style.overflow = "hidden";
-    }
+    if (modalState === "closed") return;
+
+    const releaseScroll = acquireScrollLock();
+    document.addEventListener("keydown", handleEscape);
 
     return () => {
       document.removeEventListener("keydown", handleEscape);
-      document.body.style.overflow = "unset";
+      releaseScroll();
     };
   }, [modalState]);
 
@@ -296,9 +344,11 @@ function TrackDetailsModal({
 
     try {
       toast.loading("Preparing download...");
-      await downloadTrack(trackId, track.active_version_id);
+      const result = await downloadTrack(trackId, track.active_version_id);
       toast.dismiss();
-      toast.success("Download started");
+      toast.success(
+        result?.savedPath ? `Saved to ${result.savedPath}` : "Download started",
+      );
     } catch (error) {
       toast.dismiss();
       toast.error("Failed to download track");
@@ -313,6 +363,7 @@ function TrackDetailsModal({
     try {
       await updateTrack(trackId, { title: trackTitle });
       setLocalTrack((prev) => ({ ...prev, title: trackTitle }));
+      updateTrackMetadata(trackId, { title: trackTitle });
 
       queryClient.invalidateQueries({ queryKey: trackKeys.detail(trackId) });
       queryClient.invalidateQueries({ queryKey: ["shared-tracks"] });
@@ -322,6 +373,34 @@ function TrackDetailsModal({
       toast.error("Failed to update track title");
       console.error("Failed to update track title:", error);
       setTrackTitle(localTrack.title);
+    }
+  };
+
+  const handleSaveTrackArtist = async (overrideValue?: string) => {
+    if (!canEdit) return;
+    setIsEditingTrackArtist(false);
+    const nextRaw = overrideValue !== undefined ? overrideValue : trackArtist;
+    const formatted = formatArtists(parseArtists(nextRaw));
+    const currentFormatted = formatArtists(parseArtists(artist));
+    setTrackArtist(formatted);
+    if (formatted === currentFormatted) return;
+
+    try {
+      await updateTrack(trackId, { artist: formatted });
+      updateTrackMetadata(trackId, { artist: formatted || undefined });
+      queryClient.invalidateQueries({ queryKey: trackKeys.detail(trackId) });
+      queryClient.invalidateQueries({ queryKey: trackKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: artistKeys.all });
+      queryClient.invalidateQueries({ queryKey: ["shared-tracks"] });
+      queryClient.invalidateQueries({ queryKey: ["tracks"] });
+      onUpdate?.();
+      toast.success(
+        formatted ? "Track artist updated" : "Track artist reset to project default",
+      );
+    } catch (error) {
+      toast.error("Failed to update track artist");
+      console.error("Failed to update track artist:", error);
+      setTrackArtist(currentFormatted);
     }
   };
 
@@ -341,17 +420,12 @@ function TrackDetailsModal({
       }
 
       const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${track.title}.mp3`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      const result = await saveBlobToDevice(blob, `${track.title}.mp3`);
 
       toast.dismiss(toastId);
-      toast.success("Download started");
+      toast.success(
+        result?.savedPath ? `Saved to ${result.savedPath}` : "Download started",
+      );
     } catch (error) {
       toast.dismiss();
       toast.error("Failed to download track");
@@ -398,6 +472,24 @@ function TrackDetailsModal({
     return `${minutes}m ${seconds.padStart(2, "0")}s`;
   };
 
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsMobileViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const sheetDrag = useBottomSheetDrag({
+    isOpen: isMobileViewport && modalState === "details",
+    onClose: handleClose,
+  });
+
   const showScrollingTitle = titleOverflows && !isTitleFocused;
 
   return (
@@ -416,9 +508,10 @@ function TrackDetailsModal({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="fixed inset-0 z-1000 bg-black/80"
-                onClick={handleClose}
+                transition={{ duration: 0.18 }}
+                className="fixed inset-0 z-1000 bg-black/80 touch-none overscroll-none"
+                style={{ opacity: isMobileViewport && modalState === "details" ? sheetDrag.backdropOpacity : undefined }}
+                onClick={isMobileViewport && modalState === "details" ? sheetDrag.animateClose : handleClose}
               />
             )}
           </AnimatePresence>
@@ -430,51 +523,68 @@ function TrackDetailsModal({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="fixed inset-0 z-1000 flex items-center justify-center p-4 pointer-events-none"
+                transition={{ duration: 0.18 }}
+                className="fixed inset-0 z-1000 flex items-end md:items-center justify-center p-0 md:p-4 pointer-events-none overscroll-contain"
               >
                 <motion.div
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 8 }}
-                  transition={{ duration: 0.15 }}
-                  className={`relative z-10 w-full ${isSharedView ? "max-w-md" : "max-w-md md:max-w-4xl"} border border-[#292828] rounded-[34px] shadow-2xl overflow-hidden pointer-events-auto`}
-                  style={{
-                    background:
-                      "linear-gradient(0deg, #151515 0%, #1D1D1D 100%)",
-                  }}
+                  initial={
+                    isMobileViewport
+                      ? { y: "100%", opacity: 1 }
+                      : { opacity: 0, y: 8 }
+                  }
+                  animate={
+                    isMobileViewport
+                      ? { y: 0, opacity: 1 }
+                      : { opacity: 1, y: 0 }
+                  }
+                  exit={
+                    isMobileViewport
+                      ? { y: "100%", opacity: 1 }
+                      : { opacity: 0, y: 8 }
+                  }
+                  transition={
+                    isMobileViewport
+                      ? { type: "tween", duration: 0.22, ease: [0.32, 0.72, 0, 1] }
+                      : { duration: 0.15 }
+                  }
+                  className={`relative z-10 w-full ${isSharedView ? "max-w-none md:max-w-md" : "max-w-none md:max-w-4xl"} pointer-events-auto gpu-accelerated`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div
-                    className={`grid ${isSharedView ? "grid-cols-1" : "grid-cols-1 md:grid-cols-[2fr_3fr]"} ${isSharedView ? "max-h-auto" : "max-h-[680px] md:min-h-[560px]"} overflow-y-auto md:overflow-visible`}
+                    className="w-full border-x-0 border-b-0 md:border border-[#292828] rounded-t-[28px] rounded-b-none md:rounded-[34px] shadow-2xl overflow-hidden overscroll-contain"
+                    style={{
+                      background:
+                        "linear-gradient(0deg, #151515 0%, #1D1D1D 100%)",
+                      ...(isMobileViewport ? sheetDrag.sheetStyle : {}),
+                    }}
                   >
+                    {isMobileViewport && (
+                      <div
+                        {...sheetDrag.handleProps}
+                        className="w-full pt-3 pb-2.5 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+                      >
+                        <div className="h-1.5 w-11 rounded-full bg-white/30" />
+                      </div>
+                    )}
                     <div
-                      className={`flex flex-col ${isSharedView ? "px-6 py-8" : "md:p-6"}`}
-                      style={{
-                        borderRight: isSharedView ? "none" : "none",
-                        backgroundImage: isSharedView
-                          ? "none"
-                          : "linear-gradient(to bottom, #353333 4px, transparent 4px)",
-                        backgroundSize: "1px 8px",
-                        backgroundRepeat: "repeat-y",
-                        backgroundPosition: "right",
-                      }}
+                      className={`grid ${isSharedView ? "grid-cols-1" : "grid-cols-1 md:grid-cols-[2fr_3fr]"} ${isSharedView ? "max-h-[88dvh] md:max-h-auto" : "max-h-[85dvh] md:max-h-[680px] md:min-h-[560px]"} overflow-y-auto overscroll-contain touch-pan-y hide-scrollbar pb-[env(safe-area-inset-bottom,0px)] md:overflow-visible md:pb-0`}
                     >
                       <div
-                        className={`sticky top-0 z-10 ${isSharedView ? "pt-0 px-6 pb-4 md:pb-4 bg-none" : "pt-6 px-6 pb-2 md:static md:p-0 bg-linear-to-b from-[#1a1a1a] from-70% to-transparent md:bg-none"}`}
+                        className={`flex flex-col ${isSharedView ? "px-6 py-4 md:py-8" : "pt-2 md:p-6"}`}
+                        style={{
+                          borderRight: isSharedView ? "none" : "none",
+                          backgroundImage: isSharedView
+                            ? "none"
+                            : "linear-gradient(to bottom, #353333 4px, transparent 4px)",
+                          backgroundSize: "1px 8px",
+                          backgroundRepeat: "repeat-y",
+                          backgroundPosition: "right",
+                        }}
                       >
-                        <Button
-                          size="icon-lg"
-                          onClick={handleClose}
-                          className={`self-start ${isSharedView ? "mb-2" : "mb-2 md:mb-6"}`}
+                        <div
+                          {...(isMobileViewport ? sheetDrag.handleProps : {})}
+                          className={`flex flex-col items-center ${isSharedView ? "gap-6 px-0 pb-8" : "gap-4 px-5 md:gap-6 md:pb-6 md:p-0"} ${isMobileViewport ? "touch-none" : ""}`}
                         >
-                          <ChevronLeft className="size-5" />
-                        </Button>
-                      </div>
-
-                      <div
-                        className={`flex flex-col items-center ${isSharedView ? "gap-6 px-0 pb-8" : "gap-4 px-6 md:gap-6 md:pb-6 md:p-0"}`}
-                      >
                         <div className="flex flex-col items-center gap-2">
                           <div className="flex items-center justify-center gap-2 w-full">
                             {isInSharedProject && (
@@ -523,6 +633,52 @@ function TrackDetailsModal({
                                 gap={6}
                               />
                             </div>
+                          </div>
+
+                          {/* Track Artist(s) */}
+                          <div className="w-full flex justify-center">
+                            {canEdit && isEditingTrackArtist ? (
+                              <div className="w-full max-w-xs">
+                                <ArtistTagInput
+                                  value={trackArtist}
+                                  onChange={setTrackArtist}
+                                  onCommit={(formatted) =>
+                                    handleSaveTrackArtist(formatted)
+                                  }
+                                  onCancel={() => {
+                                    setTrackArtist(artist || "");
+                                    setIsEditingTrackArtist(false);
+                                  }}
+                                  placeholder="Add track artist(s)..."
+                                  compact
+                                  showSaveButton
+                                  autoFocus
+                                />
+                              </div>
+                            ) : canEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingTrackArtist(true)}
+                                className="inline-flex items-center gap-1.5 text-sm text-[#919191] hover:text-white rounded-xl px-2.5 py-1 hover:bg-[#232323] transition-colors cursor-pointer max-w-full"
+                                title="Edit artist(s) for this track"
+                              >
+                                <span className="truncate">
+                                  {trackArtist ||
+                                    projectArtist ||
+                                    "Add track artist..."}
+                                </span>
+                                {!trackArtist && projectArtist && (
+                                  <span className="text-[11px] text-[#7c7c7c] shrink-0">
+                                    (project)
+                                  </span>
+                                )}
+                                <Pencil className="size-3 shrink-0 opacity-60" />
+                              </button>
+                            ) : (trackArtist || projectArtist) ? (
+                              <p className="text-sm text-[#919191] truncate max-w-xs text-center">
+                                {trackArtist || projectArtist}
+                              </p>
+                            ) : null}
                           </div>
 
                           {/* Track Metadata */}
@@ -668,6 +824,12 @@ function TrackDetailsModal({
                               }}
                               position="first"
                             />
+                            <ActionButton
+                              icon={Mic2}
+                              label="Lyrics"
+                              onClick={() => setIsLyricsModalOpen(true)}
+                              position="middle"
+                            />
                             {canEdit && (
                               <ActionButton
                                 icon={AudioWaveform}
@@ -680,6 +842,51 @@ function TrackDetailsModal({
                               icon={ListPlus}
                               label="Add to queue"
                               onClick={handleAddToQueue}
+                              position="middle"
+                            />
+                            <ActionButton
+                              icon={isOffline ? CheckCircle2 : CloudDownload}
+                              label={
+                                isDownloadingOffline
+                                  ? "Saving offline..."
+                                  : isOffline
+                                    ? "Remove offline download"
+                                    : "Save offline"
+                              }
+                              disabled={isDownloadingOffline}
+                              onClick={async () => {
+                                try {
+                                  if (isOffline) {
+                                    await removeTrackOffline(
+                                      trackId,
+                                      localTrack.active_version_id ?? null,
+                                    );
+                                    toast.success("Removed offline copy");
+                                  } else {
+                                    await saveOfflineTrack(
+                                      {
+                                        id: trackId,
+                                        title: localTrack.title,
+                                        artist: formatArtists(parseArtists(trackArtist || artist)) || undefined,
+                                        projectName,
+                                        projectId,
+                                        coverUrl: coverUrl ?? projectCoverUrl ?? undefined,
+                                        projectCoverUrl: projectCoverUrl ?? undefined,
+                                        waveform: localTrack.waveform ?? undefined,
+                                        versionId: localTrack.active_version_id ?? null,
+                                      },
+                                      {
+                                        id: projectId,
+                                        name: projectName,
+                                        coverUrl: coverUrl ?? projectCoverUrl ?? undefined,
+                                      },
+                                    );
+                                    toast.success("Saved for offline playback");
+                                  }
+                                } catch {
+                                  toast.error("Offline save failed");
+                                }
+                              }}
                               position={canDownload ? "middle" : "last"}
                             />
                             {canDownload && (
@@ -729,6 +936,7 @@ function TrackDetailsModal({
                         </div>
                       </div>
                     )}
+                    </div>
                   </div>
                 </motion.div>
               </motion.div>
@@ -771,6 +979,32 @@ function TrackDetailsModal({
         currentProjectId={projectId ? parseInt(projectId) : 0}
         isMoving={isMovingTrack}
       />
+      <TrackLyricsModal
+        isOpen={isLyricsModalOpen}
+        onClose={() => setIsLyricsModalOpen(false)}
+        trackId={trackId}
+        track={{
+          ...(localTrack as any),
+          id: trackId,
+          public_id: trackId,
+          title: localTrack.title,
+          artist: artist || (localTrack as any).artist,
+          projectName: projectName,
+          coverUrl: coverUrl,
+          projectId: projectId,
+          projectCoverUrl: projectCoverUrl ?? undefined,
+          waveform: localTrack.waveform,
+          versionId: localTrack.active_version_id ?? undefined,
+          visibility_status: localTrack.visibility_status,
+          lyrics: (localTrack as any).lyrics,
+        }}
+        trackTitle={localTrack.title}
+        artist={artist || (localTrack as any).artist}
+        duration={localTrack.duration}
+        initialLyrics={(localTrack as any).lyrics}
+        canEdit={canEdit}
+        onSave={handleSaveLyrics}
+      />
       <ShareModal
         isOpen={modalState === "share"}
         onClose={handleClose}
@@ -778,9 +1012,12 @@ function TrackDetailsModal({
         resourceType="track"
         resourceId={trackId}
         resourceName={localTrack.title}
-        currentVisibility={localTrack.visibility_status || "private"}
+        currentVisibility={localTrack.visibility_status || "public"}
+        initialAllowDownloads={allowDownloads}
         onUpdate={onUpdate}
         isOwned={isProjectOwned}
+        projectPublicId={projectId}
+        trackNumber={trackNumber}
       />
     </>
   );
@@ -812,7 +1049,7 @@ function ActionButton({
   disabled = false,
 }: ActionButtonProps) {
   const isGrouped = position !== "single";
-  const haptic = useWebHaptics();
+  const haptic = useVaultHaptics();
 
   return (
     <button

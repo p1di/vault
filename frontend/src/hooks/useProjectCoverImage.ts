@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { Project } from '@/types/api'
 import { fetchProjectCover, type CoverSize } from '@/api/projects'
+import { resolveOfflineCoverSrc } from '@/lib/offlineStorage'
 
 const coverCache = new Map<string, string>()
 const coverRefCounts = new Map<string, number>()
+const nonRevokableUrls = new Set<string>()
 
 export function getCachedCoverUrl(
   project?: { public_id: string; cover_url?: string | null },
@@ -41,7 +43,9 @@ function releaseCover(key: string) {
     coverRefCounts.delete(key)
     const cachedUrl = coverCache.get(key)
     if (cachedUrl) {
-      URL.revokeObjectURL(cachedUrl)
+      if (!nonRevokableUrls.has(cachedUrl)) {
+        URL.revokeObjectURL(cachedUrl)
+      }
       coverCache.delete(key)
     }
   } else {
@@ -55,7 +59,9 @@ export function useProjectCoverImage(
 ) {
   const cacheKey = project?.cover_url
     ? `${project.public_id}|${project.cover_url}|${size ?? 'default'}`
-    : null
+    : project?.public_id
+      ? `${project.public_id}|offline|${size ?? 'default'}`
+      : null
   const cachedValue = cacheKey ? coverCache.get(cacheKey) ?? null : null
   if (cachedValue && cacheKey) {
     retainCover(cacheKey, cachedValue)
@@ -64,12 +70,14 @@ export function useProjectCoverImage(
   const [isLoading, setIsLoading] = useState(!cachedValue && !!cacheKey && !!project?.cover_url)
 
   useEffect(() => {
-    if (!project?.public_id || !project?.cover_url) {
+    if (!project?.public_id) {
       setImageUrl(null)
       setIsLoading(false)
       return
     }
-    const currentCacheKey = `${project.public_id}|${project.cover_url}|${size ?? 'default'}`
+    const currentCacheKey = project.cover_url
+      ? `${project.public_id}|${project.cover_url}|${size ?? 'default'}`
+      : `${project.public_id}|offline|${size ?? 'default'}`
 
     const cached = coverCache.get(currentCacheKey)
     if (cached) {
@@ -88,19 +96,44 @@ export function useProjectCoverImage(
     let localUrl: string | null = null
     setIsLoading(true)
 
-    fetchProjectCover(project.public_id, project.cover_url, size)
-      .then((blob) => {
-        if (cancelled) {
-          return
+    const loadCover = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineSrc = await resolveOfflineCoverSrc(project.public_id)
+        if (offlineSrc) {
+          nonRevokableUrls.add(offlineSrc)
+          return offlineSrc
         }
-        localUrl = URL.createObjectURL(blob)
-        retainCover(currentCacheKey, localUrl)
-        setImageUrl(localUrl)
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setImageUrl(null)
+      }
+      if (project.cover_url) {
+        try {
+          const blob = await fetchProjectCover(project.public_id, project.cover_url, size)
+          localUrl = URL.createObjectURL(blob)
+          return localUrl
+        } catch {
+          const offlineSrc = await resolveOfflineCoverSrc(project.public_id)
+          if (offlineSrc) {
+            nonRevokableUrls.add(offlineSrc)
+            return offlineSrc
+          }
+          return null
         }
+      } else {
+        const offlineSrc = await resolveOfflineCoverSrc(project.public_id)
+        if (offlineSrc) {
+          nonRevokableUrls.add(offlineSrc)
+          return offlineSrc
+        }
+        return null
+      }
+    }
+
+    loadCover()
+      .then((resolvedUrl) => {
+        if (cancelled) return
+        if (resolvedUrl) {
+          retainCover(currentCacheKey, resolvedUrl)
+        }
+        setImageUrl(resolvedUrl)
       })
       .finally(() => {
         if (!cancelled) {
@@ -110,7 +143,7 @@ export function useProjectCoverImage(
 
     return () => {
       cancelled = true
-      if (localUrl && !coverCache.has(currentCacheKey)) {
+      if (localUrl && !coverCache.has(currentCacheKey) && !nonRevokableUrls.has(localUrl)) {
         URL.revokeObjectURL(localUrl)
       } else {
         releaseCover(currentCacheKey)

@@ -8,6 +8,8 @@ import DotPattern from "@/components/ui/DotPattern";
 import CDDiscBadge from "@/components/CDDiscBadge";
 import { cn } from "@/lib/utils";
 import { updatePreferences } from "@/api/preferences";
+import { acquireScrollLock } from "@/lib/scrollLock";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
 
 interface EditProfileModalProps {
   isOpen: boolean;
@@ -61,6 +63,7 @@ export default function EditProfileModal({
   const PICKER_PADDING = 20;
   const PICKER_RADIUS = PICKER_SIZE / 2 - PICKER_PADDING;
   const MAX_LIGHT = 90;
+  const lightweightMode = useLightweightMode();
 
   const [username, setUsername] = useState(currentUsername);
   const [discColors, setDiscColors] = useState<string[]>(defaultColors);
@@ -201,6 +204,7 @@ export default function EditProfileModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    const releaseScroll = acquireScrollLock();
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         handleCancel();
@@ -208,7 +212,10 @@ export default function EditProfileModal({
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      releaseScroll();
+    };
   }, [isOpen, handleCancel]);
 
   return createPortal(
@@ -220,7 +227,7 @@ export default function EditProfileModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15, ease: [0.4, 0, 0.2, 1] }}
-            className="fixed inset-0 z-1000 bg-black/80"
+            className="fixed inset-0 z-1000 bg-black/80 touch-none overscroll-none"
             onClick={handleCancel}
           />
         )}
@@ -228,8 +235,8 @@ export default function EditProfileModal({
 
       <AnimatePresence>
         {isOpen && (
-          <div className="fixed inset-0 z-1000 flex items-center justify-center p-0 md:p-4 pointer-events-none">
-            <div className="flex flex-col md:flex-row items-center md:items-start gap-0 md:gap-8 pointer-events-auto max-h-full md:max-h-none overflow-y-auto md:overflow-visible">
+          <div className="fixed inset-0 z-1000 flex items-start md:items-center justify-center p-0 md:p-4 overflow-y-auto overscroll-contain touch-pan-y pointer-events-auto">
+            <div className="flex flex-col md:flex-row items-center md:items-start gap-0 md:gap-8 w-full md:w-auto my-auto py-2 md:py-0 pointer-events-auto">
               <motion.div
                 layoutId="profile-disc-badge"
                 className="hidden md:flex flex-col items-center"
@@ -273,7 +280,7 @@ export default function EditProfileModal({
                   damping: 35,
                   mass: 0.8,
                 }}
-                className="relative z-10 w-full max-w-full md:max-w-[500px] min-h-[100dvh] md:min-h-0 border-0 md:border border-[#292828] rounded-none md:rounded-[34px] shadow-2xl overflow-hidden"
+                className="relative z-10 w-full max-w-full md:max-w-[500px] border-0 md:border border-[#292828] rounded-none md:rounded-[34px] shadow-2xl flex flex-col"
                 style={{
                   background: "linear-gradient(0deg, #151515 0%, #1D1D1D 100%)",
                 }}
@@ -443,22 +450,26 @@ export default function EditProfileModal({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 pt-2">
+                    <div className={`sticky bottom-0 z-30 ${lightweightMode ? "bg-[#191919]" : "bg-[#191919]/95 backdrop-blur-md"} -mx-6 -mb-6 px-6 py-4 border-t border-white/10 flex items-center gap-4 mt-6`}>
                       <Button
+                        type="button"
                         onClick={handleCancel}
-                        className="flex-1 bg-[#1e1e1e] border border-[#2e2e2e] hover:bg-[#252525] active:bg-[#2a2a2a] text-white rounded-xl h-[41px]"
+                        className="flex-1 bg-[#1e1e1e] border border-[#2e2e2e] hover:bg-[#252525] active:bg-[#2a2a2a] text-white rounded-xl h-[44px]"
                         disabled={isSaving}
                       >
                         <span className="text-sm font-semibold">Cancel</span>
                       </Button>
                       <Button
+                        type="button"
                         onClick={handleSave}
                         variant={"hot"}
                         haptic="success"
-                        className="flex-1 bg-[#e0e0e0] hover:bg-[#d5d5d5] active:bg-[#cacaca] text-black rounded-xl h-[41px]"
+                        className="flex-1 bg-white hover:bg-white/90 text-black rounded-xl h-[44px] font-semibold"
                         disabled={isSaving || !username.trim()}
                       >
-                        <span className="text-sm font-semibold">Save</span>
+                        <span className="text-sm font-semibold">
+                          {isSaving ? "Saving..." : "Save"}
+                        </span>
                       </Button>
                     </div>
                   </div>

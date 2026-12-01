@@ -22,6 +22,7 @@ import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
+import { acquireScrollLock } from "@/lib/scrollLock";
 import KeySelector from "@/components/modals/KeySelector";
 import BPMSelector from "@/components/modals/BPMSelector";
 import { updateTrack } from "@/api/tracks";
@@ -181,14 +182,14 @@ export default function TrackVersionsModal({
       }
     };
 
-    if (internalOpen) {
-      document.addEventListener("keydown", handleEscape);
-      document.body.style.overflow = "hidden";
-    }
+    if (!internalOpen) return;
+
+    document.addEventListener("keydown", handleEscape);
+    const releaseScroll = acquireScrollLock();
 
     return () => {
       document.removeEventListener("keydown", handleEscape);
-      document.body.style.overflow = "unset";
+      releaseScroll();
     };
   }, [internalOpen]);
 

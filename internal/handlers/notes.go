@@ -23,10 +23,7 @@ func NewNotesHandler(database *db.DB) *NotesHandler {
 }
 
 func (h *NotesHandler) GetTrackNotes(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("unauthorized")
-	}
+	userID, _ := httputil.RequireUserID(r)
 	userID64 := int64(userID)
 
 	trackPublicID := r.PathValue("trackId")
@@ -72,10 +69,7 @@ func (h *NotesHandler) GetTrackNotes(w http.ResponseWriter, r *http.Request) err
 }
 
 func (h *NotesHandler) GetProjectNotes(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("unauthorized")
-	}
+	userID, _ := httputil.RequireUserID(r)
 	userID64 := int64(userID)
 
 	projectPublicID := r.PathValue("projectId")
@@ -83,10 +77,15 @@ func (h *NotesHandler) GetProjectNotes(w http.ResponseWriter, r *http.Request) e
 		return apperr.NewBadRequest("project ID is required")
 	}
 
-	project, err := h.db.GetProjectByPublicID(r.Context(), sqlc.GetProjectByPublicIDParams{
-		PublicID: projectPublicID,
-		UserID:   userID64,
-	})
+	ctx := r.Context()
+	var projectID int64
+	project, err := h.db.GetProjectByPublicIDNoFilter(ctx, projectPublicID)
+	if err == nil {
+		projectID = project.ID
+	} else if errors.Is(err, sql.ErrNoRows) {
+		const q = `SELECT id FROM projects WHERE name = ? OR LOWER(name) = LOWER(?) LIMIT 1`
+		err = h.db.QueryRowContext(ctx, q, projectPublicID, projectPublicID).Scan(&projectID)
+	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return apperr.NewNotFound("project not found")
@@ -94,7 +93,7 @@ func (h *NotesHandler) GetProjectNotes(w http.ResponseWriter, r *http.Request) e
 		return apperr.NewInternal(err.Error(), err)
 	}
 
-	notes, err := h.db.GetNotesByProject(r.Context(), sql.NullInt64{Int64: project.ID, Valid: true})
+	notes, err := h.db.GetNotesByProject(ctx, sql.NullInt64{Int64: projectID, Valid: true})
 	if err != nil {
 		return apperr.NewInternal(err.Error(), err)
 	}

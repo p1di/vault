@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useQueryClient } from "@tanstack/react-query";
+import { acquireScrollLock } from "@/lib/scrollLock";
 import {
   ChevronLeft,
   Lock,
@@ -11,7 +12,6 @@ import {
   Eye,
   EyeOff,
   Users,
-  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -55,9 +55,12 @@ interface ShareModalProps {
   resourceId: string;
   resourceName: string;
   currentVisibility?: VisibilityStatus;
+  initialAllowDownloads?: boolean;
   onUpdate?: () => void;
   showBackdrop?: boolean;
   isOwned?: boolean;
+  projectPublicId?: string;
+  trackNumber?: number;
 }
 
 type ModalView = "closed" | "main";
@@ -94,9 +97,12 @@ export default function ShareModal({
   resourceId,
   resourceName,
   currentVisibility = "private",
+  initialAllowDownloads,
   onUpdate,
   showBackdrop = false,
   isOwned = true,
+  projectPublicId,
+  trackNumber,
 }: ShareModalProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -274,27 +280,30 @@ export default function ShareModal({
       }
       setModalView("main");
       setVisibility(currentVisibility);
+      if (initialAllowDownloads !== undefined) {
+        setAllowDownloads(initialAllowDownloads);
+      }
       loadCurrentShareLink(currentVisibility);
     } else {
       setModalView("closed");
     }
-  }, [isOpen, currentVisibility]);
+  }, [isOpen, currentVisibility, initialAllowDownloads]);
 
   useEffect(() => {
+    if (modalView === "closed") return;
+
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         handleClose();
       }
     };
 
-    if (modalView !== "closed") {
-      document.addEventListener("keydown", handleEscape);
-      document.body.style.overflow = "hidden";
-    }
+    document.addEventListener("keydown", handleEscape);
+    const releaseScroll = acquireScrollLock();
 
     return () => {
       document.removeEventListener("keydown", handleEscape);
-      document.body.style.overflow = "unset";
+      releaseScroll();
     };
   }, [modalView]);
 
@@ -392,6 +401,37 @@ export default function ShareModal({
     }
   };
 
+  const handleAllowDownloadsChange = async (checked: boolean) => {
+    setAllowDownloads(checked);
+    try {
+      const updateData = {
+        visibility_status: visibility,
+        allow_editing: allowEditing,
+        allow_downloads: checked,
+        password: usePassword && password ? password : undefined,
+      };
+
+      if (resourceType === "track") {
+        await updateTrackVisibility(resourceId, updateData);
+      } else {
+        await updateProjectVisibility(resourceId, updateData);
+      }
+
+      if (currentShareLink) {
+        await handleUpdateShareAttributes({
+          allowDownloads: checked,
+        });
+      }
+
+      onUpdate?.();
+      toast.success(checked ? "Downloads enabled" : "Downloads disabled");
+    } catch (error) {
+      toast.error("Failed to update download setting");
+      console.error("Failed to update download setting:", error);
+      setAllowDownloads(!checked);
+    }
+  };
+
   const handleUpdateShareAttributes = async (overrides?: {
     allowEditing?: boolean;
     allowDownloads?: boolean;
@@ -463,47 +503,6 @@ export default function ShareModal({
     }
   };
 
-  const handleResetShare = async (visibilityOverride?: VisibilityStatus) => {
-    const effectiveVisibility = visibilityOverride ?? visibility;
-
-    if (effectiveVisibility === "private") {
-      return;
-    }
-
-    setIsResettingShare(true);
-    try {
-      if (currentShareLink) {
-        if (resourceType === "track") {
-          await deleteTrackShare(currentShareLink.id);
-        } else {
-          await deleteProjectShare(currentShareLink.id);
-        }
-      }
-
-      const shareData: any = {
-        allow_editing: allowEditing,
-        allow_downloads: allowDownloads,
-        password: usePassword && password ? password : undefined,
-        visibility_type:
-          effectiveVisibility === "public" ? "public" : "invite_only",
-      };
-
-      let newShare: ShareToken;
-      if (resourceType === "track") {
-        newShare = await createTrackShare(resourceId, shareData);
-      } else {
-        newShare = await createProjectShare(resourceId, shareData);
-      }
-
-      setCurrentShareLink(newShare);
-    } catch (error) {
-      toast.error("Failed to reset share link");
-      console.error("Failed to reset share:", error);
-    } finally {
-      setIsResettingShare(false);
-    }
-  };
-
   const handleDeleteShare = async () => {
     if (!currentShareLink) return;
 
@@ -521,12 +520,18 @@ export default function ShareModal({
   };
 
   const handleCopyLink = async () => {
-    if (!currentShareLink) return;
+    const urlToCopy = getShareUrl();
+    if (!urlToCopy) {
+      toast.error(
+        `This ${resourceType} is private. Switch to Public to share.`,
+      );
+      return;
+    }
 
     try {
-      const urlToCopy = getShareUrl();
       await navigator.clipboard.writeText(urlToCopy);
       setCopiedLink(true);
+      toast.success("Link copied to clipboard");
       setTimeout(() => setCopiedLink(false), 2000);
     } catch (error) {
       toast.error("Failed to copy link");
@@ -535,12 +540,16 @@ export default function ShareModal({
   };
 
   const getShareUrl = () => {
-    if (!currentShareLink) return "";
+    if (visibility === "private") return "";
 
-    if (visibility === "invite_only") {
-      return currentShareLink.share_url.replace("/share/", "/invite/");
+    const origin = window.location.origin;
+    if (resourceType === "project") {
+      return `${origin}/project/${resourceId}`;
+    } else {
+      const projId = projectPublicId || resourceId;
+      const num = trackNumber || 1;
+      return `${origin}/project/${projId}/${num}`;
     }
-    return currentShareLink.share_url;
   };
 
   return createPortal(
@@ -820,54 +829,26 @@ export default function ShareModal({
                           )}
                         </div>
 
-                        {currentShareLink ? (
-                          <div className="flex gap-2 mb-4">
-                            <Input
-                              type="text"
-                              value={getShareUrl()}
-                              readOnly
-                              className="flex-1 text-white rounded-2xl text-sm"
-                            />
-                            <Button
-                              size="icon"
-                              variant="outline"
-                              onClick={handleCopyLink}
-                              title={copiedLink ? "Copied!" : "Copy link"}
-                            >
-                              {copiedLink ? (
-                                <Check className="size-4" />
-                              ) : (
-                                <Copy className="size-4" />
-                              )}
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="outline"
-                              onClick={() => handleResetShare()}
-                              disabled={isResettingShare}
-                              title="Reset link"
-                            >
-                              <RefreshCw
-                                className={cn(
-                                  "size-4",
-                                  isResettingShare && "animate-spin",
-                                )}
-                              />
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="mb-4">
-                            <Button
-                              onClick={() => handleCreateShare()}
-                              disabled={isResettingShare}
-                              className="w-full"
-                            >
-                              {isResettingShare
-                                ? "Creating..."
-                                : `Create ${visibility === "invite_only" ? "Invite" : "Share"} Link`}
-                            </Button>
-                          </div>
-                        )}
+                        <div className="flex gap-2 mb-4">
+                          <Input
+                            type="text"
+                            value={getShareUrl()}
+                            readOnly
+                            className="flex-1 text-white rounded-2xl text-sm"
+                          />
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            onClick={handleCopyLink}
+                            title={copiedLink ? "Copied!" : "Copy link"}
+                          >
+                            {copiedLink ? (
+                              <Check className="size-4" />
+                            ) : (
+                              <Copy className="size-4" />
+                            )}
+                          </Button>
+                        </div>
 
                         {visibility === "public" && (
                           <div className="space-y-4 border-t border-white/10 pt-4">
@@ -882,14 +863,7 @@ export default function ShareModal({
                               </div>
                               <Switch
                                 checked={allowDownloads}
-                                onCheckedChange={async (checked) => {
-                                  setAllowDownloads(checked);
-                                  if (currentShareLink) {
-                                    await handleUpdateShareAttributes({
-                                      allowDownloads: checked,
-                                    });
-                                  }
-                                }}
+                                onCheckedChange={handleAllowDownloadsChange}
                               />
                             </div>
 
@@ -986,6 +960,24 @@ export default function ShareModal({
                             accept the invitation.
                           </div>
                         )}
+                      </div>
+                    </motion.div>
+                  )}
+                  {visibility === "private" && (
+                    <motion.div
+                      key="private-notice"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ type: "spring", bounce: 0, duration: 0.3 }}
+                      className="overflow-hidden"
+                    >
+                      <div className="p-4 rounded-2xl border border-white/10 bg-white/5 mt-6 flex items-center gap-3">
+                        <Lock className="size-4 text-muted-foreground shrink-0" />
+                        <span className="text-sm text-muted-foreground">
+                          This {resourceType} is private. Switch visibility to{" "}
+                          <strong className="text-white">Public</strong> above to share via link.
+                        </span>
                       </div>
                     </motion.div>
                   )}

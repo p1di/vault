@@ -1,8 +1,16 @@
-import { get, put, del, getCSRFToken } from './client'
+import { get, put, del, getCSRFToken, getStoredAccessToken } from './client'
 import type { VersionWithMetadata, UpdateVersionRequest } from '../types/api'
-import { env } from '../env'
+import { getApiBaseUrl } from '../lib/serverUrl'
+import { saveBlobToDevice } from '../lib/localDownload'
 
-const API_BASE_URL = env.VITE_API_URL || ''
+function getAuthMutationHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const csrf = getCSRFToken()
+  if (csrf) headers['X-CSRF-Token'] = csrf
+  const token = getStoredAccessToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  return headers
+}
 
 
 export async function getVersions(trackId: string): Promise<VersionWithMetadata[]> {
@@ -26,10 +34,10 @@ export async function uploadVersion(
     formData.append('notes', notes)
   }
 
-	const response = await fetch(`${API_BASE_URL}/api/tracks/${trackId}/versions/upload`, {
+	const response = await fetch(`${getApiBaseUrl()}/api/tracks/${trackId}/versions/upload`, {
 		method: 'POST',
 		credentials: 'include',
-		headers: getCSRFToken() ? { 'X-CSRF-Token': getCSRFToken() as string } : {},
+		headers: getAuthMutationHeaders(),
 		body: formData,
 	})
 
@@ -49,10 +57,10 @@ export async function updateVersion(
 }
 
 export async function activateVersion(versionId: number): Promise<void> {
-	const response = await fetch(`${API_BASE_URL}/api/versions/${versionId}/activate`, {
+	const response = await fetch(`${getApiBaseUrl()}/api/versions/${versionId}/activate`, {
 		method: 'POST',
 		credentials: 'include',
-		headers: getCSRFToken() ? { 'X-CSRF-Token': getCSRFToken() as string } : {},
+		headers: getAuthMutationHeaders(),
 	})
 
   if (!response.ok) {
@@ -66,13 +74,15 @@ export async function deleteVersion(versionId: number): Promise<void> {
 }
 
 export function getVersionDownloadUrl(trackId: string, versionId: number): string {
-  return `${API_BASE_URL}/api/tracks/${trackId}/versions/${versionId}/download`
+  return `${getApiBaseUrl()}/api/tracks/${trackId}/versions/${versionId}/download`
 }
 
 export async function downloadVersion(trackId: string, versionId: number): Promise<void> {
+	const token = getStoredAccessToken()
 	const response = await fetch(getVersionDownloadUrl(trackId, versionId), {
 		method: 'GET',
 		credentials: 'include',
+		headers: token ? { Authorization: `Bearer ${token}` } : undefined,
 	})
 
   if (!response.ok) {
@@ -90,12 +100,5 @@ export async function downloadVersion(trackId: string, versionId: number): Promi
   }
 
   const blob = await response.blob()
-  const url = window.URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  window.URL.revokeObjectURL(url)
-  document.body.removeChild(a)
+  await saveBlobToDevice(blob, filename)
 }

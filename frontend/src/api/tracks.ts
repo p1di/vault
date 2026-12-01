@@ -1,8 +1,7 @@
-import { get, post, put, del, getCSRFToken } from './client'
+import { get, post, put, del, getCSRFToken, getStoredAccessToken } from './client'
 import type { Track, TrackWithShareInfo, CreateTrackRequest, UpdateTrackRequest } from '../types/api'
-import { env } from '../env'
-
-const API_BASE_URL = env.VITE_API_URL || ''
+import { getApiBaseUrl } from '../lib/serverUrl'
+import { saveBlobToDevice } from '../lib/localDownload'
 
 export async function getTracks(projectId?: number): Promise<Track[]> {
   const endpoint = projectId
@@ -55,10 +54,16 @@ export async function uploadTrack(
   if (metadata?.artist) formData.append('artist', metadata.artist)
   if (metadata?.album) formData.append('album', metadata.album)
 
-	const response = await fetch(`${API_BASE_URL}/api/library/upload`, {
+	const uploadHeaders: Record<string, string> = {}
+	const csrfToken = getCSRFToken()
+	if (csrfToken) uploadHeaders['X-CSRF-Token'] = csrfToken
+	const accessToken = getStoredAccessToken()
+	if (accessToken) uploadHeaders.Authorization = `Bearer ${accessToken}`
+
+	const response = await fetch(`${getApiBaseUrl()}/api/library/upload`, {
 		method: 'POST',
 		credentials: 'include',
-		headers: getCSRFToken() ? { 'X-CSRF-Token': getCSRFToken() as string } : {},
+		headers: uploadHeaders,
 		body: formData,
 	})
 
@@ -77,10 +82,12 @@ export async function reorderTracks(
   return post<void>('/api/tracks/reorder', { track_orders: trackOrders })
 }
 
-export async function downloadTrack(trackId: string, versionId: number): Promise<void> {
-	const response = await fetch(`${API_BASE_URL}/api/tracks/${trackId}/versions/${versionId}/download`, {
+export async function downloadTrack(trackId: string, versionId: number): Promise<{ savedPath: string | null }> {
+	const accessToken = getStoredAccessToken()
+	const response = await fetch(`${getApiBaseUrl()}/api/tracks/${trackId}/versions/${versionId}/download`, {
 		method: 'GET',
 		credentials: 'include',
+		headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
 	})
 
   if (!response.ok) {
@@ -97,16 +104,7 @@ export async function downloadTrack(trackId: string, versionId: number): Promise
   }
 
   const blob = await response.blob()
-
-  const url = window.URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-
-  window.URL.revokeObjectURL(url)
-  document.body.removeChild(a)
+  return saveBlobToDevice(blob, filename)
 }
 
 export async function duplicateTrack(trackId: string): Promise<Track> {

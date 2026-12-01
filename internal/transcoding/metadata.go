@@ -3,7 +3,9 @@ package transcoding
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -154,4 +156,51 @@ func FormatFileSize(bytes int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+// UpdateAudioArtist updates the artist and album artist metadata in an audio file without re-encoding.
+func UpdateAudioArtist(filePath, artist string) error {
+	if filePath == "" {
+		return nil
+	}
+	if _, err := os.Stat(filePath); err != nil {
+		return err
+	}
+
+	cleanArtist := strings.TrimSpace(artist)
+	dir := filepath.Dir(filePath)
+	base := filepath.Base(filePath)
+	tempFile := filepath.Join(dir, fmt.Sprintf(".tmp_tag_%d_%s", os.Getpid(), base))
+
+	args := []string{"-y", "-i", filePath, "-c", "copy"}
+	if cleanArtist != "" {
+		args = append(args, "-metadata", fmt.Sprintf("artist=%s", cleanArtist), "-metadata", fmt.Sprintf("album_artist=%s", cleanArtist))
+	} else {
+		args = append(args, "-metadata", "artist=", "-metadata", "album_artist=")
+	}
+	args = append(args, tempFile)
+
+	cmd := exec.Command("ffmpeg", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = os.Remove(tempFile)
+		return fmt.Errorf("ffmpeg metadata update failed: %w, output: %s", err, string(output))
+	}
+
+	// Verify temp file exists and has size
+	fi, err := os.Stat(tempFile)
+	if err != nil || fi.Size() == 0 {
+		_ = os.Remove(tempFile)
+		return fmt.Errorf("tagged file is empty or missing")
+	}
+
+	// Atomically replace original file
+	if err := os.Rename(tempFile, filePath); err != nil {
+		_ = os.Remove(filePath)
+		if err2 := os.Rename(tempFile, filePath); err2 != nil {
+			_ = os.Remove(tempFile)
+			return fmt.Errorf("failed to replace original file with tagged file: %w", err2)
+		}
+	}
+	return nil
 }

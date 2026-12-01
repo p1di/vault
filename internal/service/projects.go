@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,7 +17,10 @@ import (
 	sqlc "bungleware/vault/internal/db/sqlc"
 	"bungleware/vault/internal/ids"
 	"bungleware/vault/internal/storage"
+	"bungleware/vault/internal/transcoding"
 )
+
+var validProjectIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 type projectService struct {
 	db      *db.DB
@@ -42,22 +46,28 @@ type ProjectService interface {
 
 type CreateProjectInput struct {
 	UserID          int64
+	PublicID        *string
 	Name            string
 	Description     *string
 	QualityOverride *string
 	AuthorOverride  *string
 	FolderID        *int64
+	StreamingLinks  *string
+	ReleaseDate     *string
 }
 
 type UpdateProjectInput struct {
 	UserID          int64
 	PublicID        string
+	NewPublicID     *string
 	Name            *string
 	Description     *string
 	QualityOverride *string
 	AuthorOverride  *string
 	Notes           *string
 	NotesAuthorName *string
+	StreamingLinks  *string
+	ReleaseDate     *string
 }
 
 type UploadCoverInput struct {
@@ -111,6 +121,8 @@ func ProjectRowToProject(row sqlc.GetProjectByPublicIDNoFilterRow) sqlc.Project 
 		OriginInstanceUrl:       row.OriginInstanceUrl,
 		SharedWithInstanceUsers: row.SharedWithInstanceUsers,
 		CustomOrder:             row.CustomOrder,
+		StreamingLinks:          row.StreamingLinks,
+		ReleaseDate:             row.ReleaseDate,
 		CreatedAt:               row.CreatedAt,
 		UpdatedAt:               row.UpdatedAt,
 	}
@@ -135,9 +147,23 @@ func (s *projectService) CreateProject(ctx context.Context, input CreateProjectI
 		}
 	}
 
-	publicID, err := ids.NewPublicID()
-	if err != nil {
-		return sqlc.Project{}, fmt.Errorf("failed to generate project id: %w", err)
+	var publicID string
+	if input.PublicID != nil && strings.TrimSpace(*input.PublicID) != "" {
+		trimmedID := strings.TrimSpace(*input.PublicID)
+		if !validProjectIDRegex.MatchString(trimmedID) {
+			return sqlc.Project{}, errors.New("invalid project ID format: use letters, numbers, hyphens, and underscores only")
+		}
+		existing, err := s.db.Queries.GetProjectByPublicIDNoFilter(ctx, trimmedID)
+		if err == nil && existing.ID > 0 {
+			return sqlc.Project{}, errors.New("project ID already in use")
+		}
+		publicID = trimmedID
+	} else {
+		genID, err := ids.NewPublicID()
+		if err != nil {
+			return sqlc.Project{}, fmt.Errorf("failed to generate project id: %w", err)
+		}
+		publicID = genID
 	}
 
 	var qualityOverride sql.NullString
@@ -163,7 +189,7 @@ func (s *projectService) CreateProject(ctx context.Context, input CreateProjectI
 		folderID = sql.NullInt64{Int64: *input.FolderID, Valid: true}
 	}
 
-	return s.db.CreateProject(ctx, sqlc.CreateProjectParams{
+	created, err := s.db.CreateProject(ctx, sqlc.CreateProjectParams{
 		UserID:          input.UserID,
 		Name:            input.Name,
 		Description:     description,
@@ -172,6 +198,27 @@ func (s *projectService) CreateProject(ctx context.Context, input CreateProjectI
 		AuthorOverride:  authorOverride,
 		FolderID:        folderID,
 	})
+	if err != nil {
+		return sqlc.Project{}, err
+	}
+
+	if input.StreamingLinks != nil {
+		trimmed := strings.TrimSpace(*input.StreamingLinks)
+		if trimmed != "" {
+			_, _ = s.db.ExecContext(ctx, "UPDATE projects SET streaming_links = ? WHERE id = ?", trimmed, created.ID)
+			created.StreamingLinks = sql.NullString{String: trimmed, Valid: true}
+		}
+	}
+
+	if input.ReleaseDate != nil {
+		trimmed := strings.TrimSpace(*input.ReleaseDate)
+		if trimmed != "" {
+			_, _ = s.db.ExecContext(ctx, "UPDATE projects SET release_date = ? WHERE id = ?", trimmed, created.ID)
+			created.ReleaseDate = sql.NullString{String: trimmed, Valid: true}
+		}
+	}
+
+	return created, nil
 }
 
 func (s *projectService) ListProjects(ctx context.Context, userID int64) ([]sqlc.ListProjectsByUserRow, error) {
@@ -191,11 +238,46 @@ func (s *projectService) ListProjectsByFolder(ctx context.Context, userID int64,
 
 func (s *projectService) GetProject(ctx context.Context, publicID string, userID int64) (sqlc.Project, error) {
 	project, err := s.db.Queries.GetProjectByPublicIDNoFilter(ctx, publicID)
+	if err != nil && errors.Is(err, sql.ErrNoRows) {
+		const query = `
+SELECT
+    p.id, p.user_id, p.name, p.description, p.quality_override, p.created_at, p.updated_at, p.public_id, p.cover_art_path, p.cover_art_mime, p.cover_art_updated_at, p.author_override, p.folder_id, p.folder_added_at, p.notes, p.notes_author_name, p.notes_updated_at, p.visibility_status, p.allow_editing, p.allow_downloads, p.password_hash, p.origin_instance_url, p.shared_with_instance_users, p.custom_order, p.cover_processed,
+    0 as is_shared,
+    p.streaming_links,
+    p.release_date
+FROM projects p
+WHERE (p.name = ? OR LOWER(p.name) = LOWER(?))
+  AND (? = 0 OR p.user_id = ? OR EXISTS (
+      SELECT 1 FROM user_project_shares ups
+      WHERE ups.project_id = p.id AND ups.shared_to = ?
+  ))
+ORDER BY CASE WHEN ? > 0 AND p.user_id = ? AND p.name = ? THEN 0
+              WHEN ? > 0 AND p.user_id = ? THEN 1
+              ELSE 2 END,
+         p.updated_at DESC
+LIMIT 1
+`
+		row := s.db.QueryRowContext(ctx, query, publicID, publicID, userID, userID, userID, userID, userID, publicID, userID, userID)
+		var i sqlc.GetProjectByPublicIDNoFilterRow
+		err = row.Scan(
+			&i.ID, &i.UserID, &i.Name, &i.Description, &i.QualityOverride,
+			&i.CreatedAt, &i.UpdatedAt, &i.PublicID, &i.CoverArtPath,
+			&i.CoverArtMime, &i.CoverArtUpdatedAt, &i.AuthorOverride,
+			&i.FolderID, &i.FolderAddedAt, &i.Notes, &i.NotesAuthorName,
+			&i.NotesUpdatedAt, &i.VisibilityStatus, &i.AllowEditing,
+			&i.AllowDownloads, &i.PasswordHash, &i.OriginInstanceUrl,
+			&i.SharedWithInstanceUsers, &i.CustomOrder, &i.CoverProcessed,
+			&i.IsShared, &i.StreamingLinks, &i.ReleaseDate,
+		)
+		if err == nil {
+			project = i
+		}
+	}
 	if err != nil {
 		return sqlc.Project{}, err
 	}
 
-	canAccess := project.UserID == userID
+	canAccess := userID == 0 || project.UserID == userID
 	if !canAccess {
 		_, err := s.db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
 			ProjectID: project.ID,
@@ -269,6 +351,50 @@ func (s *projectService) UpdateProject(ctx context.Context, input UpdateProjectI
 		}
 	}
 
+	if input.NewPublicID != nil && strings.TrimSpace(*input.NewPublicID) != "" {
+		newID := strings.TrimSpace(*input.NewPublicID)
+		if newID != currentProject.PublicID {
+			if !isOwner {
+				return sqlc.Project{}, errors.New("only project owner can change project ID")
+			}
+			if !validProjectIDRegex.MatchString(newID) {
+				return sqlc.Project{}, errors.New("invalid project ID format: use letters, numbers, hyphens, and underscores only")
+			}
+			existing, err := s.db.Queries.GetProjectByPublicIDNoFilter(ctx, newID)
+			if err == nil && existing.ID != currentProject.ID {
+				return sqlc.Project{}, errors.New("project ID already in use")
+			}
+
+			// Rename folder on disk using storage adapter
+			if err := s.storage.RenameProject(ctx, currentProject.PublicID, newID); err != nil {
+				return sqlc.Project{}, fmt.Errorf("failed to rename project storage directory: %w", err)
+			}
+
+			// Update public_id and file paths in database (supporting both forward and backward slashes for Windows/Linux)
+			_, err = s.db.ExecContext(ctx, `
+				UPDATE projects 
+				SET public_id = ?,
+				    cover_art_path = REPLACE(REPLACE(cover_art_path, '/' || ? || '/', '/' || ? || '/'), '\' || ? || '\', '\' || ? || '\')
+				WHERE id = ?`,
+				newID, currentProject.PublicID, newID, currentProject.PublicID, newID, currentProject.ID)
+			if err != nil {
+				return sqlc.Project{}, fmt.Errorf("failed to update project ID in database: %w", err)
+			}
+
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE track_files 
+				SET file_path = REPLACE(REPLACE(file_path, '/' || ? || '/', '/' || ? || '/'), '\' || ? || '\', '\' || ? || '\')
+				WHERE version_id IN (
+					SELECT tv.id FROM track_versions tv 
+					JOIN tracks t ON tv.track_id = t.id 
+					WHERE t.project_id = ?
+				)`,
+				currentProject.PublicID, newID, currentProject.PublicID, newID, currentProject.ID)
+
+			currentProject.PublicID = newID
+		}
+	}
+
 	name := currentProject.Name
 	if input.Name != nil {
 		name = *input.Name
@@ -286,11 +412,84 @@ func (s *projectService) UpdateProject(ctx context.Context, input UpdateProjectI
 
 	authorOverride := currentProject.AuthorOverride
 	if input.AuthorOverride != nil {
+		prevAuthor := ""
+		if currentProject.AuthorOverride.Valid {
+			prevAuthor = strings.TrimSpace(currentProject.AuthorOverride.String)
+		}
 		trimmed := strings.TrimSpace(*input.AuthorOverride)
+
+		// Preserve custom per-track artists; only update tracks that have no artist
+		// or still inherit the project's previous author_override.
+		var matchingTrackIDs []int64
+		var rows *sql.Rows
+		var qErr error
+		if prevAuthor != "" {
+			rows, qErr = s.db.QueryContext(ctx, `
+				SELECT id FROM tracks
+				WHERE project_id = ?
+				  AND (artist IS NULL OR TRIM(artist) = '' OR LOWER(TRIM(artist)) = LOWER(?))
+			`, currentProject.ID, prevAuthor)
+		} else {
+			rows, qErr = s.db.QueryContext(ctx, `
+				SELECT id FROM tracks
+				WHERE project_id = ? AND (artist IS NULL OR TRIM(artist) = '')
+			`, currentProject.ID)
+		}
+		if qErr == nil {
+			for rows.Next() {
+				var tid int64
+				if scanErr := rows.Scan(&tid); scanErr == nil {
+					matchingTrackIDs = append(matchingTrackIDs, tid)
+				}
+			}
+			rows.Close()
+		}
+
 		if trimmed == "" {
 			authorOverride = sql.NullString{}
+			if prevAuthor != "" {
+				_, _ = s.db.ExecContext(ctx,
+					"UPDATE tracks SET artist = NULL WHERE project_id = ? AND LOWER(TRIM(COALESCE(artist, ''))) = LOWER(?)",
+					currentProject.ID, prevAuthor,
+				)
+			}
 		} else {
 			authorOverride = sql.NullString{String: trimmed, Valid: true}
+			if prevAuthor != "" {
+				_, _ = s.db.ExecContext(ctx, `
+					UPDATE tracks SET artist = ?
+					WHERE project_id = ?
+					  AND (artist IS NULL OR TRIM(artist) = '' OR LOWER(TRIM(artist)) = LOWER(?))
+				`, trimmed, currentProject.ID, prevAuthor)
+			} else {
+				_, _ = s.db.ExecContext(ctx,
+					"UPDATE tracks SET artist = ? WHERE project_id = ? AND (artist IS NULL OR TRIM(artist) = '')",
+					trimmed, currentProject.ID,
+				)
+			}
+		}
+
+		if len(matchingTrackIDs) > 0 {
+			go func(trackIDs []int64, artistStr string) {
+				for _, tid := range trackIDs {
+					fRows, err := s.db.QueryContext(context.Background(), `
+						SELECT DISTINCT tf.file_path
+						FROM track_files tf
+						JOIN track_versions tv ON tf.version_id = tv.id
+						WHERE tv.track_id = ?
+					`, tid)
+					if err != nil {
+						continue
+					}
+					for fRows.Next() {
+						var fp string
+						if err := fRows.Scan(&fp); err == nil && fp != "" {
+							_ = transcoding.UpdateAudioArtist(fp, artistStr)
+						}
+					}
+					fRows.Close()
+				}
+			}(matchingTrackIDs, trimmed)
 		}
 	}
 
@@ -305,7 +504,25 @@ func (s *projectService) UpdateProject(ctx context.Context, input UpdateProjectI
 		}
 	}
 
-	return s.db.UpdateProject(ctx, sqlc.UpdateProjectParams{
+	if input.StreamingLinks != nil {
+		trimmed := strings.TrimSpace(*input.StreamingLinks)
+		var val interface{}
+		if trimmed != "" {
+			val = trimmed
+		}
+		_, _ = s.db.ExecContext(ctx, "UPDATE projects SET streaming_links = ? WHERE id = ?", val, currentProject.ID)
+	}
+
+	if input.ReleaseDate != nil {
+		trimmed := strings.TrimSpace(*input.ReleaseDate)
+		var val interface{}
+		if trimmed != "" {
+			val = trimmed
+		}
+		_, _ = s.db.ExecContext(ctx, "UPDATE projects SET release_date = ? WHERE id = ?", val, currentProject.ID)
+	}
+
+	updated, err := s.db.UpdateProject(ctx, sqlc.UpdateProjectParams{
 		Name:            name,
 		Description:     description,
 		QualityOverride: qualityOverride,
@@ -316,6 +533,30 @@ func (s *projectService) UpdateProject(ctx context.Context, input UpdateProjectI
 		ID:              currentProject.ID,
 		UserID:          currentProject.UserID,
 	})
+	if err != nil {
+		return sqlc.Project{}, err
+	}
+	if input.StreamingLinks != nil {
+		trimmed := strings.TrimSpace(*input.StreamingLinks)
+		if trimmed != "" {
+			updated.StreamingLinks = sql.NullString{String: trimmed, Valid: true}
+		} else {
+			updated.StreamingLinks = sql.NullString{}
+		}
+	} else {
+		updated.StreamingLinks = currentProject.StreamingLinks
+	}
+	if input.ReleaseDate != nil {
+		trimmed := strings.TrimSpace(*input.ReleaseDate)
+		if trimmed != "" {
+			updated.ReleaseDate = sql.NullString{String: trimmed, Valid: true}
+		} else {
+			updated.ReleaseDate = sql.NullString{}
+		}
+	} else {
+		updated.ReleaseDate = currentProject.ReleaseDate
+	}
+	return updated, nil
 }
 
 func (s *projectService) MoveProject(ctx context.Context, publicID string, userID int64, folderID *int64) (sqlc.Project, error) {

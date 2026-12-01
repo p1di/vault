@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import * as tracksApi from '../api/tracks'
+import { getOfflineProjectTracks } from '../lib/offlineStorage'
 
 export const trackKeys = {
   all: ['tracks'] as const,
@@ -15,7 +16,25 @@ export function useTracks(projectId?: number | null) {
 
   return useQuery({
     queryKey: trackKeys.list(normalizedProjectId),
-    queryFn: () => tracksApi.getTracks(normalizedProjectId),
+    queryFn: async () => {
+      if (
+        normalizedProjectId !== undefined &&
+        typeof navigator !== 'undefined' &&
+        !navigator.onLine
+      ) {
+        const offline = getOfflineProjectTracks(normalizedProjectId)
+        if (offline.length > 0) return offline
+      }
+      try {
+        return await tracksApi.getTracks(normalizedProjectId)
+      } catch (err) {
+        if (normalizedProjectId !== undefined) {
+          const offline = getOfflineProjectTracks(normalizedProjectId)
+          if (offline.length > 0) return offline
+        }
+        throw err
+      }
+    },
     enabled: shouldEnable,
   })
 }

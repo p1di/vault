@@ -45,6 +45,8 @@ export interface Project {
   owner_username: string
   is_shared: boolean
   shared_by_username?: string | null
+  streaming_links?: string | null
+  release_date?: string | null
   created_at: string
   updated_at: string
 }
@@ -86,6 +88,7 @@ export interface Track {
   waveform?: string | null
   lossy_transcoding_status?: TranscodingStatus | null
   visibility_status?: VisibilityStatus
+  lyrics?: string | null
 }
 
 export interface TrackWithShareInfo extends Track {
@@ -144,19 +147,25 @@ export interface UpdateInstanceNameRequest {
 
 export interface CreateProjectRequest {
   name: string
+  public_id?: string
   description?: string
   quality_override?: Quality
   author_override?: string
   folder_id?: number
+  streaming_links?: string
+  release_date?: string
 }
 
 export interface UpdateProjectRequest {
   name?: string
+  public_id?: string
   description?: string
   quality_override?: Quality
   author_override?: string
   notes?: string
   notes_author_name?: string
+  streaming_links?: string
+  release_date?: string
 }
 
 export interface MoveProjectRequest {
@@ -189,6 +198,28 @@ export interface UpdateTrackRequest {
   bpm?: number
   notes?: string
   notes_author_name?: string
+  lyrics?: string
+}
+
+export interface Artist {
+  id: number
+  name: string
+  description?: string | null
+  photo_url?: string | null
+  streaming_links?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ArtistDetails {
+  artist: Artist
+  projects: Project[]
+  tracks: TrackWithShareInfo[]
+}
+
+export interface UpdateArtistRequest {
+  description?: string
+  streaming_links?: string
 }
 
 export interface UpdateVersionRequest {
@@ -198,6 +229,8 @@ export interface UpdateVersionRequest {
 
 export interface AuthResponse {
 	user: User
+	access_token?: string
+	refresh_token?: string
 }
 
 export interface Note {

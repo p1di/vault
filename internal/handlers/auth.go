@@ -75,7 +75,9 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) error {
 	httputil.SetAuthCookies(w, session.AccessToken, session.RefreshToken, session.CSRFToken, h.authConfig)
 
 	return httputil.CreatedResult(w, map[string]interface{}{
-		"user": serviceUserToResponse(result.User),
+		"user":          serviceUserToResponse(result.User),
+		"access_token":  session.AccessToken,
+		"refresh_token": session.RefreshToken,
 	})
 }
 
@@ -103,7 +105,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) error {
 	httputil.SetAuthCookies(w, session.AccessToken, session.RefreshToken, session.CSRFToken, h.authConfig)
 
 	return httputil.OKResult(w, map[string]interface{}{
-		"user": serviceUserToResponse(user),
+		"user":          serviceUserToResponse(user),
+		"access_token":  session.AccessToken,
+		"refresh_token": session.RefreshToken,
 	})
 }
 
@@ -190,7 +194,9 @@ func (h *AuthHandler) RegisterWithInvite(w http.ResponseWriter, r *http.Request)
 	httputil.SetAuthCookies(w, session.AccessToken, session.RefreshToken, session.CSRFToken, h.authConfig)
 
 	return httputil.CreatedResult(w, map[string]interface{}{
-		"user": serviceUserToResponse(result.User),
+		"user":          serviceUserToResponse(result.User),
+		"access_token":  session.AccessToken,
+		"refresh_token": session.RefreshToken,
 	})
 }
 
@@ -291,20 +297,35 @@ func (h *AuthHandler) DeleteSelf(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) error {
-	refreshCookie, err := r.Cookie(auth.RefreshTokenCookieName)
-	if err != nil || refreshCookie.Value == "" {
+	refreshToken := ""
+	if refreshCookie, err := r.Cookie(auth.RefreshTokenCookieName); err == nil {
+		refreshToken = refreshCookie.Value
+	}
+	if refreshToken == "" {
+		refreshToken = r.Header.Get("X-Refresh-Token")
+	}
+	if refreshToken == "" && r.Body != nil {
+		if bodyReq, err := httputil.DecodeJSON[struct {
+			RefreshToken string `json:"refresh_token"`
+		}](r); err == nil {
+			refreshToken = bodyReq.RefreshToken
+		}
+	}
+	if refreshToken == "" {
 		return apperr.NewUnauthorized("missing refresh token")
 	}
 
 	meta := sessionMetaFromRequest(r)
-	session, err := h.authService.RefreshSession(r.Context(), refreshCookie.Value, meta)
+	session, err := h.authService.RefreshSession(r.Context(), refreshToken, meta)
 	if err != nil {
 		return mapAuthError(err)
 	}
 
 	httputil.SetAuthCookies(w, session.AccessToken, session.RefreshToken, session.CSRFToken, h.authConfig)
 	return httputil.OKResult(w, map[string]interface{}{
-		"user": serviceUserToResponse(session.User),
+		"user":          serviceUserToResponse(session.User),
+		"access_token":  session.AccessToken,
+		"refresh_token": session.RefreshToken,
 	})
 }
 

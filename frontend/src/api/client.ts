@@ -1,6 +1,4 @@
-import { env } from '../env'
-
-const API_BASE_URL = env.VITE_API_URL || ''
+import { getApiBaseUrl } from '../lib/serverUrl'
 
 export class ApiError extends Error {
   constructor(
@@ -15,6 +13,52 @@ export class ApiError extends Error {
 
 export interface RequestOptions extends RequestInit {
   requiresAuth?: boolean
+  timeoutMs?: number
+}
+
+const ACCESS_TOKEN_STORAGE_KEY = 'vault-access-token'
+const REFRESH_TOKEN_STORAGE_KEY = 'vault-refresh-token'
+
+export function getStoredAccessToken(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setStoredAuthTokens(accessToken?: string | null, refreshToken?: string | null): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (accessToken) {
+      window.localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, accessToken)
+    }
+    if (refreshToken) {
+      window.localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken)
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearStoredAuthTokens(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY)
+    window.localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 
@@ -28,40 +72,134 @@ export function getCSRFToken(): string | null {
 	return getCookieValue('csrf_token')
 }
 
+let inFlightRefresh: Promise<boolean> | null = null
+
+async function tryRefreshAuthToken(): Promise<boolean> {
+  if (typeof window === 'undefined') return false
+  if (inFlightRefresh) return inFlightRefresh
+
+  inFlightRefresh = (async () => {
+    try {
+      const storedRefresh = getStoredRefreshToken()
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      }
+      if (storedRefresh) {
+        headers['X-Refresh-Token'] = storedRefresh
+      }
+      const csrfToken = getCSRFToken()
+      if (csrfToken) {
+        headers['X-CSRF-Token'] = csrfToken
+      }
+
+      const controller =
+        typeof AbortController !== 'undefined' ? new AbortController() : null
+      const timeoutId = controller
+        ? window.setTimeout(() => controller.abort(), 5000)
+        : undefined
+
+      try {
+        const res = await fetch(`${getApiBaseUrl()}/api/auth/refresh`, {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: JSON.stringify(storedRefresh ? { refresh_token: storedRefresh } : {}),
+          signal: controller?.signal,
+        })
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            clearStoredAuthTokens()
+            window.dispatchEvent(new CustomEvent('vault-auth-expired'))
+          }
+          return false
+        }
+        const data = await res.json().catch(() => null)
+        if (data?.access_token || data?.refresh_token) {
+          setStoredAuthTokens(data.access_token, data.refresh_token)
+        }
+        return true
+      } finally {
+        if (timeoutId !== undefined) {
+          window.clearTimeout(timeoutId)
+        }
+      }
+    } catch {
+      return false
+    } finally {
+      inFlightRefresh = null
+    }
+  })()
+
+  return inFlightRefresh
+}
+
 async function apiClient<T>(
   endpoint: string,
-  options: RequestOptions = {}
+  options: RequestOptions = {},
+  hasRetriedAuth = false
 ): Promise<T> {
-  const { requiresAuth = true, headers = {}, ...restOptions } = options
+  const { requiresAuth = true, timeoutMs, headers = {}, ...restOptions } = options
 
-  const url = `${API_BASE_URL}${endpoint}`
+  const url = `${getApiBaseUrl()}${endpoint}`
 
 	const requestHeaders: Record<string, string> = {
 		'Content-Type': 'application/json',
 		...(headers as Record<string, string>),
 	}
 
-	if (requiresAuth) {
-		const method = (restOptions.method || 'GET').toUpperCase()
-		if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-			const csrfToken = getCSRFToken()
-			if (csrfToken) {
-				requestHeaders['X-CSRF-Token'] = csrfToken
-			}
+	const accessToken = getStoredAccessToken()
+	if (accessToken && !requestHeaders.Authorization) {
+		requestHeaders.Authorization = `Bearer ${accessToken}`
+	}
+
+	const method = (restOptions.method || 'GET').toUpperCase()
+	if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+		const csrfToken = getCSRFToken()
+		if (csrfToken) {
+			requestHeaders['X-CSRF-Token'] = csrfToken
 		}
 	}
+
+  const effectiveTimeoutMs =
+    timeoutMs ?? (endpoint.startsWith('/api/auth/') ? 5000 : undefined)
+  const controller =
+    typeof AbortController !== 'undefined' && !restOptions.signal && effectiveTimeoutMs
+      ? new AbortController()
+      : null
+  const timeoutId =
+    controller && effectiveTimeoutMs
+      ? window.setTimeout(() => controller.abort(), effectiveTimeoutMs)
+      : undefined
 
   try {
 		const response = await fetch(url, {
 			...restOptions,
 			headers: requestHeaders,
 			credentials: 'include',
+			signal: restOptions.signal ?? controller?.signal,
 		})
 
 		if (response.status === 401) {
+			const isAuthEndpoint =
+				endpoint.startsWith('/api/auth/login') ||
+				endpoint.startsWith('/api/auth/register') ||
+				endpoint.startsWith('/api/auth/refresh') ||
+				endpoint.startsWith('/api/auth/check-users')
+
+			if (!isAuthEndpoint && !hasRetriedAuth && requiresAuth) {
+				const refreshed = await tryRefreshAuthToken()
+				if (refreshed) {
+					return apiClient<T>(endpoint, options, true)
+				}
+				if (typeof navigator === 'undefined' || navigator.onLine) {
+					clearStoredAuthTokens()
+					window.dispatchEvent(new CustomEvent('vault-auth-expired'))
+				}
+			}
+
 			if (!endpoint.startsWith('/api/auth/me') && !endpoint.startsWith('/api/auth/refresh')) {
 				const pathname = window.location.pathname
-				if (!pathname.includes('/login') && !pathname.includes('/share/')) {
+				if (pathname.startsWith('/profile') || pathname.startsWith('/admin')) {
 					window.location.href = '/login'
 				}
 			}
@@ -69,12 +207,19 @@ async function apiClient<T>(
 		}
 
     if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`
+      let errorMessage = `HTTP ${response.status}: ${response.statusText || 'Error'}`
       let errorData: any
 
       try {
-        errorData = await response.json()
-        errorMessage = errorData.error || errorData.message || errorMessage
+        const text = await response.text()
+        try {
+          errorData = JSON.parse(text)
+          errorMessage = errorData.error || errorData.message || errorMessage
+        } catch {
+          if (text && text.trim()) {
+            errorMessage = text.trim()
+          }
+        }
       } catch {
       }
 
@@ -95,6 +240,10 @@ async function apiClient<T>(
       error instanceof Error ? error.message : 'Network error',
       0
     )
+  } finally {
+    if (timeoutId !== undefined) {
+      window.clearTimeout(timeoutId)
+    }
   }
 }
 

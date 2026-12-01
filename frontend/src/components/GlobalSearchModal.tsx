@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import * as tracksApi from "@/api/tracks";
 import * as sharingApi from "@/api/sharing";
+import { acquireScrollLock } from "@/lib/scrollLock";
 
 function ProjectSearchCover({ project }: { project: Project }) {
   const { imageUrl } = useProjectCoverImage(project, "small");
@@ -238,8 +239,12 @@ export default function GlobalSearchModal({
       }
     };
 
+    const releaseScroll = acquireScrollLock();
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      releaseScroll();
+    };
   }, [isOpen, filteredResults, selectedSearchIndex]);
 
   useEffect(() => {
@@ -317,7 +322,7 @@ export default function GlobalSearchModal({
     if (item.type === "project") {
       navigate({
         to: "/project/$projectId",
-        params: { projectId: item.public_id },
+        params: { projectId: item.public_id || item.name },
       });
     } else if (item.type === "track") {
       if (item.isIndividuallyShared) {
@@ -348,7 +353,7 @@ export default function GlobalSearchModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.1 }}
-            className="fixed inset-0 z-1000 bg-black/80"
+            className="fixed inset-0 z-1000 bg-black/80 touch-none overscroll-none"
             onClick={() => {
               onClose();
               setSearchQuery("");
@@ -362,7 +367,7 @@ export default function GlobalSearchModal({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.1 }}
-            className="fixed z-1001 w-full max-w-2xl left-1/2 -translate-x-1/2 top-[9vh] sm:top-1/2 sm:-translate-y-1/2 h-[585px] max-h-[calc(100vh-4rem)] px-4 sm:px-0"
+            className="fixed z-1001 w-full max-w-2xl left-1/2 -translate-x-1/2 top-[9vh] sm:top-1/2 sm:-translate-y-1/2 h-[585px] max-h-[calc(100dvh-4rem)] px-4 sm:px-0 overscroll-contain gpu-accelerated"
             onClick={() => {
               onClose();
               setSearchQuery("");

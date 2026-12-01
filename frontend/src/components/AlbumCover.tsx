@@ -21,7 +21,6 @@ export default function AlbumCover({
   showUploadOverlay = false,
   onColorsReady,
   isPlaying = false,
-  playbackProgress = 0,
 }: AlbumCoverProps) {
   const [gradientColors, setGradientColors] = useState<string[]>([
     "#8FC7FF",
@@ -76,11 +75,11 @@ export default function AlbumCover({
         return 128;
       }
 
-      canvas.width = imageElement.naturalWidth;
-      canvas.height = imageElement.naturalHeight;
+      canvas.width = 32;
+      canvas.height = 32;
 
-      ctx.drawImage(imageElement, 0, 0);
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(imageElement, 0, 0, 32, 32);
+      const imageData = ctx.getImageData(0, 0, 32, 32);
       const data = imageData.data;
 
       let totalBrightness = 0;
@@ -221,20 +220,21 @@ export default function AlbumCover({
             />
             <div className="absolute inset-0 blur-[6px]">
               <div
-                className="absolute inset-0 rounded-full opacity-100"
+                className="absolute inset-0 rounded-full opacity-100 vault-cd-spin"
                 style={{
                   mixBlendMode: "multiply",
                   background: `conic-gradient(from 90deg at 50% 50%, rgba(255, 255, 255, 0.00) 157.5deg, ${gradientColors[0]} 180deg, ${gradientColors[1] || gradientColors[0]} 205.96deg, ${gradientColors[2] || gradientColors[1] || gradientColors[0]} 231.92deg, ${gradientColors[3] || gradientColors[2] || gradientColors[1] || gradientColors[0]} 273.46deg, rgba(255, 255, 255, 0.00) 327.12deg)`,
-                  transform: `rotate(${(playbackProgress * 12) % 360}deg)`,
+                  animationPlayState: isPlaying ? "running" : "paused",
                 }}
               />
 
               <div
-                className="absolute inset-0 rounded-full opacity-100"
+                className="absolute inset-0 rounded-full opacity-100 vault-cd-spin"
                 style={{
                   mixBlendMode: "multiply",
                   background: `conic-gradient(from 90deg at 50% 50%, rgba(255, 255, 255, 0.00) 157.5deg, ${gradientColors[0]} 180deg, ${gradientColors[1] || gradientColors[0]} 205.96deg, ${gradientColors[2] || gradientColors[1] || gradientColors[0]} 231.92deg, ${gradientColors[3] || gradientColors[2] || gradientColors[1] || gradientColors[0]} 273.46deg, rgba(255, 255, 255, 0.00) 327.12deg)`,
-                  transform: `rotate(${((playbackProgress * 12) % 360) + 180}deg)`,
+                  animationDelay: "-15s",
+                  animationPlayState: isPlaying ? "running" : "paused",
                 }}
               />
             </div>
@@ -245,10 +245,10 @@ export default function AlbumCover({
               }}
             />
             <div
-              className="absolute inset-0 rounded-full opacity-100"
+              className="absolute inset-0 rounded-full opacity-100 vault-cd-spin-fast"
               style={{
                 filter: !isMobileScreen ? "url(#cd-noise)" : undefined,
-                transform: `rotate(${(playbackProgress * 180) % 360}deg)`,
+                animationPlayState: isPlaying ? "running" : "paused",
               }}
             />
             <div

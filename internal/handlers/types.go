@@ -54,20 +54,27 @@ type UpdatePreferencesRequest struct {
 }
 
 type CreateProjectRequest struct {
+	ID              *string         `json:"id,omitempty"`
+	PublicID        *string         `json:"public_id,omitempty"`
 	Name            string          `json:"name"`
 	Description     *string         `json:"description,omitempty"`
 	QualityOverride *models.Quality `json:"quality_override,omitempty"`
 	AuthorOverride  *string         `json:"author_override,omitempty"`
 	FolderID        *int64          `json:"folder_id,omitempty"`
+	StreamingLinks  *string         `json:"streaming_links,omitempty"`
+	ReleaseDate     *string         `json:"release_date,omitempty"`
 }
 
 type UpdateProjectRequest struct {
 	Name            *string         `json:"name,omitempty"`
+	PublicID        *string         `json:"public_id,omitempty"`
 	Description     *string         `json:"description,omitempty"`
 	QualityOverride *models.Quality `json:"quality_override,omitempty"`
 	AuthorOverride  *string         `json:"author_override,omitempty"`
 	Notes           *string         `json:"notes,omitempty"`
 	NotesAuthorName *string         `json:"notes_author_name,omitempty"`
+	StreamingLinks  *string         `json:"streaming_links,omitempty"`
+	ReleaseDate     *string         `json:"release_date,omitempty"`
 }
 
 type ProjectResponse = shared.ProjectResponse
@@ -285,6 +292,7 @@ type SharedProjectDetail struct {
 	UserID         int64       `json:"user_id"`
 	AuthorOverride *string     `json:"author_override,omitempty"`
 	CoverURL       *string     `json:"cover_url,omitempty"`
+	ReleaseDate    *string     `json:"release_date,omitempty"`
 	CreatedAt      interface{} `json:"created_at,omitempty"`
 	UpdatedAt      interface{} `json:"updated_at,omitempty"`
 }

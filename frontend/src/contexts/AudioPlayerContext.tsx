@@ -6,8 +6,8 @@ import {
   useRef,
   useEffect,
   useCallback,
+  useMemo,
 } from "react";
-import { env } from "../env";
 import { getStreamUrl } from "../api/media";
 import { createShuffledPlaylist } from "../lib/optimalShuffle";
 import { useAuth } from "./AuthContext";
@@ -15,10 +15,11 @@ import { getPreferences } from "../api/preferences";
 import { getTrack as fetchTrack } from "../api/tracks";
 import { getVersions } from "../api/versions";
 import { preloadCover } from "../hooks/useProjectCoverImage";
+import { getApiBaseUrl } from "../lib/serverUrl";
+import { resolveOfflineAudioSrc, resolveOfflineCoverSrc } from "../lib/offlineStorage";
+import { useDataSaverMode } from "./VaultSettingsContext";
 
-const API_BASE_URL = env.VITE_API_URL || "";
-
-interface Track {
+export interface Track {
   id: string;
   title: string;
   artist?: string | null;
@@ -36,6 +37,7 @@ interface Track {
   visibility_status?: "public" | "private" | "unlisted";
   versionId?: number | null;
   isSharedTrack?: boolean;
+  lyrics?: string | null;
 }
 
 export type LoopMode = "off" | "track" | "project";
@@ -81,6 +83,9 @@ interface AudioPlayerContextType {
   getPreloadedAudio: () => HTMLAudioElement | null;
   clearPreloadedAudio: () => void;
   setShareToken: (token: string | null) => void;
+  playbackRate: number;
+  setPlaybackRate: (rate: number) => void;
+  updateTrackMetadata: (trackId: string, updates: Partial<Track>) => void;
 }
 
 const AudioPlayerContext = createContext<AudioPlayerContextType | undefined>(
@@ -88,7 +93,42 @@ const AudioPlayerContext = createContext<AudioPlayerContextType | undefined>(
 );
 
 const QUEUE_STORAGE_KEY = "audioPlayerQueue";
+const LAST_TRACK_STORAGE_KEY = "vault-last-played-track";
+const LAST_PLAYBACK_META_KEY = "vault-last-played-meta";
 const DEFAULT_AUDIO_QUALITY = "lossy";
+
+function sanitizeTrackForPersistence(track: Track): Track {
+  const coverUrl =
+    track.coverUrl && track.coverUrl.startsWith("blob:")
+      ? null
+      : track.coverUrl;
+  return { ...track, coverUrl };
+}
+
+function readLastPlayedTrack(): Track | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_TRACK_STORAGE_KEY);
+    return raw ? sanitizeTrackForPersistence(JSON.parse(raw) as Track) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLastPlaybackMeta(): { duration: number; progress: number } {
+  if (typeof window === "undefined") return { duration: 0, progress: 0 };
+  try {
+    const raw = window.localStorage.getItem(LAST_PLAYBACK_META_KEY);
+    if (!raw) return { duration: 0, progress: 0 };
+    const parsed = JSON.parse(raw) as { duration?: number; progress?: number };
+    return {
+      duration: typeof parsed.duration === "number" ? parsed.duration : 0,
+      progress: typeof parsed.progress === "number" ? parsed.progress : 0,
+    };
+  } catch {
+    return { duration: 0, progress: 0 };
+  }
+}
 
 export function AudioPlayerProvider({
   children,
@@ -96,10 +136,18 @@ export function AudioPlayerProvider({
   children: React.ReactNode;
 }) {
   const { isAuthenticated } = useAuth();
-  const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
+  const dataSaverMode = useDataSaverMode();
+  const [currentTrack, setCurrentTrack] = useState<Track | null>(() =>
+    readLastPlayedTrack(),
+  );
   const [isPlaying, setIsPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
-  const [previewProgress, setPreviewProgress] = useState(0);
+  const [duration, setDuration] = useState(() => readLastPlaybackMeta().duration);
+  const previewProgressRef = useRef<number>(readLastPlaybackMeta().progress);
+  const lastSavedMetaTimeRef = useRef<number>(0);
+  const durationRef = useRef<number>(duration);
+  durationRef.current = duration;
+  const currentTrackIdRef = useRef<string | undefined>(currentTrack?.id);
+  currentTrackIdRef.current = currentTrack?.id;
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [loopMode, setLoopMode] = useState<LoopMode>("off");
   const [isShuffled, setIsShuffled] = useState(false);
@@ -124,6 +172,7 @@ export function AudioPlayerProvider({
   const [qualityPreference, setQualityPreference] = useState(
     DEFAULT_AUDIO_QUALITY,
   );
+  const [playbackRate, setPlaybackRateState] = useState<number>(1.0);
   const [shareTokenVersion, setShareTokenVersion] = useState(0);
   const waveformCacheRef = useRef<Record<string, string | null>>({});
   const originalQueueRef = useRef<Track[]>([]);
@@ -138,6 +187,44 @@ export function AudioPlayerProvider({
       console.error("Failed to save queue to localStorage:", error);
     }
   }, [queue]);
+
+  // Persist last-played track metadata + cover art for instant Cold-Start Mini Player artwork
+  useEffect(() => {
+    try {
+      if (currentTrack) {
+        localStorage.setItem(
+          LAST_TRACK_STORAGE_KEY,
+          JSON.stringify(sanitizeTrackForPersistence(currentTrack)),
+        );
+        if (currentTrack.projectId && currentTrack.projectCoverUrl) {
+          preloadCover(
+            {
+              public_id: currentTrack.projectId,
+              cover_url: currentTrack.projectCoverUrl,
+            },
+            "small",
+          );
+        }
+      } else {
+        localStorage.removeItem(LAST_TRACK_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [currentTrack]);
+
+  // Persist duration immediately when track or duration changes
+  useEffect(() => {
+    if (!currentTrack) return;
+    try {
+      localStorage.setItem(
+        LAST_PLAYBACK_META_KEY,
+        JSON.stringify({ duration, progress: previewProgressRef.current }),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [currentTrack?.id, duration]);
 
   useEffect(() => {
     if (isInitialMountRef.current) {
@@ -320,6 +407,10 @@ export function AudioPlayerProvider({
 
   const preloadNextTrack = useCallback(() => {
     const requestId = ++preloadRequestIdRef.current;
+    // Data Saver mode avoids background preloading of the next full audio file
+    if (dataSaverMode) {
+      return;
+    }
     const nextTrack = getNextTrack();
 
     if (!nextTrack) {
@@ -337,9 +428,9 @@ export function AudioPlayerProvider({
     }
 
     (async () => {
-      const quality = qualityPreference;
+      const quality = dataSaverMode ? "datasaver" : qualityPreference;
 
-      const canPreload = !!shareTokenRef.current || isAuthenticated;
+      const canPreload = true;
       if (!canPreload) {
         return;
       }
@@ -347,15 +438,17 @@ export function AudioPlayerProvider({
       try {
         const preloadAudio = new Audio();
         preloadAudio.preload = "auto";
-        preloadAudio.crossOrigin = "anonymous";
 
         let streamUrl: string;
+        const offlineSrc = await resolveOfflineAudioSrc(nextTrack.id, nextTrack.versionId);
 
-        if (shareTokenRef.current) {
-          streamUrl = `${API_BASE_URL}/api/share/${shareTokenRef.current}/stream/${nextTrack.id}`;
+        if (offlineSrc) {
+          streamUrl = offlineSrc;
+        } else if (shareTokenRef.current) {
+          streamUrl = `${getApiBaseUrl()}/api/share/${shareTokenRef.current}/stream/${nextTrack.id}`;
         } else {
           const signed = await getStreamUrl(nextTrack.id, { quality });
-          streamUrl = `${API_BASE_URL}${signed.url}`;
+          streamUrl = `${getApiBaseUrl()}${signed.url}`;
         }
 
         if (preloadRequestIdRef.current !== requestId) {
@@ -394,15 +487,17 @@ export function AudioPlayerProvider({
 
         const preloadAudio = new Audio();
         preloadAudio.preload = "auto";
-        preloadAudio.crossOrigin = "anonymous";
 
         let streamUrl: string;
+        const offlineSrc = await resolveOfflineAudioSrc(nextTrack.id, nextTrack.versionId);
 
-        if (shareTokenRef.current) {
-          streamUrl = `${API_BASE_URL}/api/share/${shareTokenRef.current}/stream/${nextTrack.id}`;
+        if (offlineSrc) {
+          streamUrl = offlineSrc;
+        } else if (shareTokenRef.current) {
+          streamUrl = `${getApiBaseUrl()}/api/share/${shareTokenRef.current}/stream/${nextTrack.id}`;
         } else {
           const signed = await getStreamUrl(nextTrack.id, { quality });
-          streamUrl = `${API_BASE_URL}${signed.url}`;
+          streamUrl = `${getApiBaseUrl()}${signed.url}`;
         }
 
         if (preloadAudioRef.current) {
@@ -484,48 +579,112 @@ export function AudioPlayerProvider({
         cacheWaveforms(queueTracks);
       }
 
-      const isPreloaded =
-        preloadedTrackIdRef.current === track.id && preloadAudioRef.current;
+      const preloadedSrc =
+        !forceReload &&
+        preloadedTrackIdRef.current === track.id &&
+        preloadAudioRef.current?.src
+          ? preloadAudioRef.current.src
+          : null;
 
-      if (isPreloaded && !forceReload) {
+      if (preloadedTrackIdRef.current === track.id && preloadAudioRef.current) {
         preloadedTrackIdRef.current = null;
         preloadAudioRef.current = null;
       }
 
-      let trackToPlay = track;
-      trackToPlay = await ensureTrackWaveform(trackToPlay);
+      // Apply UI & playback intent synchronously so track switches feel instantaneous (<1ms)
+      setCurrentTrack(track);
+      setIsPlaying(autoPlay);
 
-      setCurrentTrack(trackToPlay);
+      if (!track.coverUrl && track.projectId) {
+        void resolveOfflineCoverSrc(track.projectId).then((offlineCover) => {
+          if (!offlineCover || playRequestIdRef.current !== requestId) return;
+          setCurrentTrack((prev) =>
+            prev && prev.id === track.id && !prev.coverUrl
+              ? { ...prev, coverUrl: offlineCover }
+              : prev,
+          );
+        });
+      }
 
-      const quality = qualityPreference;
+      if (!track.waveform) {
+        void ensureTrackWaveform(track).then((withWaveform) => {
+          if (
+            !withWaveform.waveform ||
+            playRequestIdRef.current !== requestId
+          ) {
+            return;
+          }
+          setCurrentTrack((prev) =>
+            prev && prev.id === track.id && !prev.waveform
+              ? { ...prev, waveform: withWaveform.waveform }
+              : prev,
+          );
+        });
+      }
+
+      const quality = dataSaverMode ? "datasaver" : qualityPreference;
+
+      let streamUrl: string;
+      if (preloadedSrc) {
+        streamUrl = preloadedSrc;
+      } else {
+        const offlineSrc = await resolveOfflineAudioSrc(
+          track.id,
+          track.versionId,
+        );
+
+        if (playRequestIdRef.current !== requestId) {
+          return;
+        }
+
+        if (offlineSrc) {
+          streamUrl = offlineSrc;
+        } else if (shareTokenRef.current) {
+          streamUrl = `${getApiBaseUrl()}/api/share/${shareTokenRef.current}/stream/${track.id}`;
+        } else {
+          try {
+            const signed = await getStreamUrl(track.id, {
+              quality,
+              versionId: track.versionId ?? undefined,
+            });
+            streamUrl = `${getApiBaseUrl()}${signed.url}`;
+          } catch (error) {
+            console.error("[AudioPlayer] Failed to get signed stream URL", error);
+            if (playRequestIdRef.current === requestId) {
+              setIsPlaying(false);
+            }
+            return;
+          }
+        }
+      }
 
       if (playRequestIdRef.current !== requestId) {
         return;
       }
 
-      let streamUrl: string;
-
-      if (shareTokenRef.current) {
-        streamUrl = `${API_BASE_URL}/api/share/${shareTokenRef.current}/stream/${trackToPlay.id}`;
-      } else {
-        try {
-          const signed = await getStreamUrl(trackToPlay.id, {
-            quality,
-            versionId: trackToPlay.versionId ?? undefined,
-          });
-          streamUrl = `${API_BASE_URL}${signed.url}`;
-        } catch (error) {
-          console.error("[AudioPlayer] Failed to get signed stream URL", error);
-          return;
-        }
-      }
-
       setAudioUrl(streamUrl);
-      setIsPlaying(autoPlay);
-
       setTimeout(() => preloadNextTrack(), 100);
     },
-    [preloadNextTrack, isShuffled, ensureTrackWaveform, cacheWaveforms],
+    [preloadNextTrack, isShuffled, ensureTrackWaveform, cacheWaveforms, qualityPreference, dataSaverMode],
+  );
+
+  const updateTrackMetadata = useCallback(
+    (trackId: string, updates: Partial<Track>) => {
+      const targetId = String(trackId);
+      setCurrentTrack((prev) =>
+        prev && String(prev.id) === targetId ? { ...prev, ...updates } : prev,
+      );
+      setQueue((prev) =>
+        prev.map((t) => (String(t.id) === targetId ? { ...t, ...updates } : t)),
+      );
+      setCurrentProjectTracks((prev) =>
+        prev.map((t) => (String(t.id) === targetId ? { ...t, ...updates } : t)),
+      );
+      setShuffledProjectTracks((prev) =>
+        prev.map((t) => (String(t.id) === targetId ? { ...t, ...updates } : t)),
+      );
+    },
+    [],
   );
 
   const pause = useCallback(() => {
@@ -536,18 +695,31 @@ export function AudioPlayerProvider({
   }, []);
 
   const resume = useCallback(() => {
-    setIsPlaying(true);
-    if (audioPlayerRef.current?.audio?.current) {
-      audioPlayerRef.current.audio.current.play();
+    // Hydrated cold-start track has no active audioUrl yet — initialize playback cleanly on resume
+    if (!audioUrl && currentTrack) {
+      void play(currentTrack, undefined, true);
+      return;
     }
-  }, []);
+    setIsPlaying(true);
+    const audio = audioPlayerRef.current?.audio?.current;
+    if (audio && audio.paused && audio.src) {
+      const p = audio.play();
+      if (p !== undefined) {
+        p.catch((err: any) => {
+          if (err.name !== "AbortError") {
+            console.error("Failed to resume:", err);
+          }
+        });
+      }
+    }
+  }, [audioUrl, currentTrack, play]);
 
   const stop = useCallback(() => {
     setIsPlaying(false);
     setCurrentTrack(null);
     setAudioUrl(null);
     setDuration(0);
-    setPreviewProgress(0);
+    previewProgressRef.current = 0;
     if (audioPlayerRef.current?.audio?.current) {
       audioPlayerRef.current.audio.current.pause();
       audioPlayerRef.current.audio.current.currentTime = 0;
@@ -714,7 +886,20 @@ export function AudioPlayerProvider({
   }, []);
 
   const onProgressUpdate = useCallback((progress: number) => {
-    setPreviewProgress(progress);
+    previewProgressRef.current = progress;
+    if (!currentTrackIdRef.current) return;
+    const now = performance.now();
+    if (now - lastSavedMetaTimeRef.current >= 2000) {
+      lastSavedMetaTimeRef.current = now;
+      try {
+        localStorage.setItem(
+          LAST_PLAYBACK_META_KEY,
+          JSON.stringify({ duration: durationRef.current, progress }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
   }, []);
 
   const addToQueue = useCallback(
@@ -827,6 +1012,15 @@ export function AudioPlayerProvider({
     setShareTokenVersion((version) => version + 1);
   }, []);
 
+  const setPlaybackRate = useCallback((rate: number) => {
+    const clampedRate = Math.max(0.25, Math.min(3.0, rate));
+    setPlaybackRateState(clampedRate);
+    const audio = audioPlayerRef.current?.audio?.current;
+    if (audio) {
+      audio.playbackRate = clampedRate;
+    }
+  }, []);
+
   useEffect(() => {
     if (!("mediaSession" in navigator) || !currentTrack) {
       if ("mediaSession" in navigator) {
@@ -835,12 +1029,34 @@ export function AudioPlayerProvider({
       return;
     }
 
-    const artwork = currentTrack.coverUrl
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "";
+    const base = getApiBaseUrl() || origin;
+    const rawCover =
+      currentTrack.coverUrl && !currentTrack.coverUrl.startsWith("blob:")
+        ? currentTrack.coverUrl
+        : currentTrack.projectCoverUrl || currentTrack.coverUrl;
+
+    let resolvedCoverUrl: string | undefined;
+    if (rawCover) {
+      if (rawCover.startsWith("http://") || rawCover.startsWith("https://")) {
+        resolvedCoverUrl = rawCover;
+      } else if (rawCover.startsWith("/")) {
+        resolvedCoverUrl = `${base}${rawCover}`;
+      } else if (!rawCover.startsWith("blob:")) {
+        resolvedCoverUrl = `${base}/${rawCover}`;
+      }
+    }
+
+    const fallbackIconUrl = origin ? `${origin}/favicon-96x96.png` : undefined;
+    const artwork = resolvedCoverUrl
       ? [
-          { src: currentTrack.coverUrl, sizes: "512x512", type: "image/jpeg" },
-          { src: currentTrack.coverUrl, sizes: "256x256", type: "image/jpeg" },
+          { src: resolvedCoverUrl, sizes: "512x512", type: "image/jpeg" },
+          { src: resolvedCoverUrl, sizes: "256x256", type: "image/jpeg" },
         ]
-      : undefined;
+      : fallbackIconUrl
+        ? [{ src: fallbackIconUrl, sizes: "96x96", type: "image/png" }]
+        : undefined;
 
     const metadata = {
       title: currentTrack.title || "Unknown Track",
@@ -853,7 +1069,11 @@ export function AudioPlayerProvider({
       ...(artwork && { artwork }),
     };
 
-    navigator.mediaSession.metadata = new MediaMetadata(metadata);
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata(metadata);
+    } catch {
+      // Ignore MediaMetadata errors on older WebViews
+    }
   }, [currentTrack]);
 
   useEffect(() => {
@@ -870,34 +1090,75 @@ export function AudioPlayerProvider({
 
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
-    navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
-  }, [isPlaying]);
+    navigator.mediaSession.playbackState = currentTrack
+      ? isPlaying
+        ? "playing"
+        : "paused"
+      : "none";
+  }, [isPlaying, currentTrack]);
 
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
 
-    const handlers = {
-      play: () => resume(),
-      pause: () => pause(),
-      previoustrack: () => previousTrack(),
-      nexttrack: () => nextTrack(),
-      seekto: (details: MediaSessionActionDetails) => {
-        if (details.seekTime !== undefined) {
-          seekTo(details.seekTime);
-        }
-      },
-    };
+    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
+      ["play", () => resume()],
+      ["pause", () => pause()],
+      ["previoustrack", () => previousTrack()],
+      ["nexttrack", () => nextTrack()],
+      [
+        "seekto",
+        (details) => {
+          if (details.seekTime !== undefined) {
+            seekTo(details.seekTime);
+          }
+        },
+      ],
+      [
+        "seekbackward",
+        (details) => {
+          const audio = audioPlayerRef.current?.audio?.current;
+          const offset = details.seekOffset ?? 10;
+          if (audio) {
+            seekTo(Math.max(0, audio.currentTime - offset));
+          }
+        },
+      ],
+      [
+        "seekforward",
+        (details) => {
+          const audio = audioPlayerRef.current?.audio?.current;
+          const offset = details.seekOffset ?? 10;
+          if (audio && Number.isFinite(audio.duration)) {
+            seekTo(Math.min(audio.duration, audio.currentTime + offset));
+          }
+        },
+      ],
+      [
+        "stop",
+        () => {
+          pause();
+          seekTo(0);
+        },
+      ],
+    ];
 
-    Object.entries(handlers).forEach(([action, handler]) => {
+    handlers.forEach(([action, handler]) => {
       try {
-        navigator.mediaSession.setActionHandler(action as any, handler);
-      } catch (error) {
-        console.error(`[Media Session] ${action} not supported`);
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Action not supported on this platform
       }
     });
 
     return () => {
       if ("mediaSession" in navigator) {
+        handlers.forEach(([action]) => {
+          try {
+            navigator.mediaSession.setActionHandler(action, null);
+          } catch {
+            // Ignore cleanup errors
+          }
+        });
         navigator.mediaSession.playbackState = "none";
       }
     };
@@ -907,32 +1168,39 @@ export function AudioPlayerProvider({
     if (!("mediaSession" in navigator) || !currentTrack) return;
 
     const updatePosition = () => {
-      if (!audioPlayerRef.current?.audio?.current) return;
+      const audio = audioPlayerRef.current?.audio?.current;
+      if (!audio) return;
 
-      const audio = audioPlayerRef.current.audio.current;
-      if (!Number.isNaN(audio.duration) && audio.duration > 0) {
+      if (
+        typeof navigator.mediaSession.setPositionState === "function" &&
+        !Number.isNaN(audio.duration) &&
+        audio.duration > 0
+      ) {
         try {
           navigator.mediaSession.setPositionState({
             duration: audio.duration,
-            playbackRate: audio.playbackRate,
-            position: audio.currentTime,
+            playbackRate: audio.playbackRate || 1,
+            position: Math.max(0, Math.min(audio.currentTime || 0, audio.duration)),
           });
-        } catch (error) {
-          console.error("[Media Session] Position state not supported:", error);
+        } catch {
+          // Ignore invalid position states
         }
       }
     };
 
     updatePosition();
-    const interval = setInterval(updatePosition, 1000);
+    if (!isPlaying) return;
 
+    const interval = setInterval(updatePosition, 1000);
     return () => {
       clearInterval(interval);
     };
-  }, [currentTrack, duration]);
+  }, [currentTrack, duration, isPlaying, playbackRate]);
 
+  const prevAuthRef = useRef(isAuthenticated);
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (prevAuthRef.current && !isAuthenticated) {
+      // User transitioned from logged in to logged out
       setIsPlaying(false);
       if (audioPlayerRef.current?.audio?.current) {
         audioPlayerRef.current.audio.current.pause();
@@ -949,7 +1217,7 @@ export function AudioPlayerProvider({
       setCurrentTrack(null);
       setAudioUrl(null);
       setDuration(0);
-      setPreviewProgress(0);
+      previewProgressRef.current = 0;
       setCurrentProjectTracks([]);
       setShuffledProjectTracks([]);
       clearQueue();
@@ -962,47 +1230,90 @@ export function AudioPlayerProvider({
       setQualityPreference(DEFAULT_AUDIO_QUALITY);
       setShareTokenVersion((version) => version + 1);
     }
+    prevAuthRef.current = isAuthenticated;
   }, [isAuthenticated, clearQueue]);
 
+  const contextValue = useMemo<AudioPlayerContextType>(
+    () => ({
+      currentTrack,
+      isPlaying,
+      duration,
+      previewProgress: previewProgressRef.current,
+      queue,
+      currentProjectTracks,
+      shuffledProjectTracks,
+      audioUrl,
+      play,
+      pause,
+      resume,
+      stop,
+      nextTrack,
+      previousTrack,
+      playFromQueue,
+      seekTo,
+      addToQueue,
+      addProjectToQueue,
+      removeFromQueue,
+      clearQueue,
+      reorderQueue,
+      setProjectTracks,
+      loopMode,
+      toggleLoop,
+      isShuffled,
+      toggleShuffle,
+      onPlayingChange,
+      onDurationChange,
+      onProgressUpdate,
+      onEnded,
+      audioPlayerRef,
+      getPreloadedAudio,
+      clearPreloadedAudio,
+      setShareToken,
+      playbackRate,
+      setPlaybackRate,
+      updateTrackMetadata,
+    }),
+    [
+      currentTrack,
+      isPlaying,
+      duration,
+      queue,
+      currentProjectTracks,
+      shuffledProjectTracks,
+      audioUrl,
+      play,
+      pause,
+      resume,
+      stop,
+      nextTrack,
+      previousTrack,
+      playFromQueue,
+      seekTo,
+      addToQueue,
+      addProjectToQueue,
+      removeFromQueue,
+      clearQueue,
+      reorderQueue,
+      setProjectTracks,
+      loopMode,
+      toggleLoop,
+      isShuffled,
+      toggleShuffle,
+      onPlayingChange,
+      onDurationChange,
+      onProgressUpdate,
+      onEnded,
+      getPreloadedAudio,
+      clearPreloadedAudio,
+      setShareToken,
+      playbackRate,
+      setPlaybackRate,
+      updateTrackMetadata,
+    ],
+  );
+
   return (
-    <AudioPlayerContext.Provider
-      value={{
-        currentTrack,
-        isPlaying,
-        duration,
-        previewProgress,
-        queue,
-        currentProjectTracks,
-        shuffledProjectTracks,
-        audioUrl,
-        play,
-        pause,
-        resume,
-        stop,
-        nextTrack,
-        previousTrack,
-        playFromQueue,
-        seekTo,
-        addToQueue,
-        addProjectToQueue,
-        removeFromQueue,
-        clearQueue,
-        reorderQueue,
-        setProjectTracks,
-        loopMode,
-        toggleLoop,
-        isShuffled,
-        toggleShuffle,
-        onPlayingChange,
-        onDurationChange,
-        onProgressUpdate,
-        onEnded,
-        audioPlayerRef,
-        getPreloadedAudio,
-        clearPreloadedAudio,
-        setShareToken,
-      }}
-    >
+    <AudioPlayerContext.Provider value={contextValue}>
       {children}
     </AudioPlayerContext.Provider>
   );

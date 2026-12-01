@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useMotionValue, useSpring, useTransform, motion } from "motion/react";
 import { Filter } from "virtual:refractionFilter?width=20&height=32&radius=10&bezelWidth=12&glassThickness=50&refractiveIndex=1.48&bezelType=convex_squircle";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
 
 interface SharedTrackPlayerProps {
   track: any;
@@ -40,6 +41,7 @@ export default function SharedTrackPlayer({
 }: SharedTrackPlayerProps) {
   const INITIAL_VOLUME = 100;
   const VOLUME_STORAGE_KEY = "vault-volume";
+  const lightweightMode = useLightweightMode();
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
@@ -813,13 +815,15 @@ export default function SharedTrackPlayer({
                 }`}
               >
                 <div className="bg-[#282828] border border-[#353333] rounded-2xl px-3 py-3 shadow-lg flex flex-col items-center gap-2 mb-10">
-                  <Filter
-                    id="volume-filter-shared"
-                    blur={volumeBlur}
-                    scaleRatio={volumeScaleRatio}
-                    specularOpacity={volumeSpecularOpacity}
-                    specularSaturation={volumeSpecularSaturation}
-                  />
+                  {!lightweightMode && (
+                    <Filter
+                      id="volume-filter-shared"
+                      blur={volumeBlur}
+                      scaleRatio={volumeScaleRatio}
+                      specularOpacity={volumeSpecularOpacity}
+                      specularSaturation={volumeSpecularSaturation}
+                    />
+                  )}
                   <motion.div
                     style={{
                       position: "relative",

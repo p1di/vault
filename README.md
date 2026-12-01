@@ -27,7 +27,17 @@ Store, share, and version your audio projects.
 
 ## About
 
-This app is inspired by [untitled]. I wanted to create an open source alternative. I couldn't find anything similar, so I started this as a side project in Nov 2025.
+This repository is a fork of [bungleware/vault](https://github.com/bungleware/vault) with additional features, mobile gesture/UI refinements, offline playback, and native Android packaging.
+
+### Added Features in This Fork
+
+- **Offline Mode & Local Downloads:** Fast binary IndexedDB offline caching with offline project/track snapshots, parallel project downloads, per-track download progress indicators, automatic offline mode detection, and native `Documents/Vault/` file exports via `@capacitor/filesystem`.
+- **Native Android App (Capacitor):** Packaged Android APK with system-bar safe-area insets, haptic feedback (`@capacitor/haptics`), edge-swipe back navigation, Bearer/refresh token authentication for native WebViews, and configurable server URL onboarding.
+- **Synchronized Lyrics & Fullscreen Player:** Multi-provider lyrics lookup and SubStamper timing editor, fullscreen player with playback speed controls, and Media Session API integration.
+- **Multi-Artist Support, Release Dates & `[untitled]` Importer:** Multiple artists per project and per-track artist editing, dedicated artist pages, custom project release dates, swipe-to-queue track gestures, and `[untitled]` project/folder import.
+- **Performance & UX Polish:** 120fps-focused playback architecture, GPU micro-animations, swipe-dismissible mobile bottom sheets, Lightweight Mode, and Data Saver Mode.
+
+_Original upstream note:_ Inspired by [untitled] as an open-source self-hosted alternative.
 
 ## Features
 

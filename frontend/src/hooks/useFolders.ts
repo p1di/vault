@@ -14,10 +14,11 @@ export const folderKeys = {
 }
 
 /** @param parentId - If provided, returns subfolders of that folder. Otherwise returns root folders. */
-export function useFolders(parentId?: number) {
+export function useFolders(parentId?: number, options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: folderKeys.list(parentId),
     queryFn: () => foldersApi.getFolders(parentId),
+    enabled: options?.enabled ?? true,
   })
 }
 
@@ -158,7 +159,11 @@ export function useDeleteFolder() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: (id: number) => foldersApi.deleteFolder(id),
+    mutationFn: (param: number | { id: number; deleteContents?: boolean }) => {
+      const id = typeof param === "number" ? param : param.id
+      const deleteContents = typeof param === "object" ? !!param.deleteContents : false
+      return foldersApi.deleteFolder(id, deleteContents)
+    },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: folderKeys.all })
       queryClient.invalidateQueries({ queryKey: ['projects'] })

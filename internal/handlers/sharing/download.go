@@ -10,6 +10,7 @@ import (
 	"bungleware/vault/internal/apperr"
 	sqlc "bungleware/vault/internal/db/sqlc"
 	"bungleware/vault/internal/httputil"
+	"bungleware/vault/internal/transcoding"
 )
 
 func (h *SharingHandler) DownloadSharedTrack(w http.ResponseWriter, r *http.Request) error {
@@ -55,6 +56,11 @@ func (h *SharingHandler) DownloadSharedTrack(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return apperr.NewNotFound("no audio file available")
 	}
+
+	if track.Artist.Valid && track.Artist.String != "" {
+		_ = transcoding.UpdateAudioArtist(trackFile.FilePath, track.Artist.String)
+	}
+
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+track.Title+"."+trackFile.Format+"\"")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, trackFile.FilePath)
@@ -129,6 +135,12 @@ func (h *SharingHandler) DownloadShared(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 
+		if track.Artist.Valid && track.Artist.String != "" {
+			_ = transcoding.UpdateAudioArtist(trackFile.FilePath, track.Artist.String)
+		} else if project.AuthorOverride.Valid && project.AuthorOverride.String != "" {
+			_ = transcoding.UpdateAudioArtist(trackFile.FilePath, project.AuthorOverride.String)
+		}
+
 		file, err := os.Open(trackFile.FilePath)
 		if err != nil {
 			continue
@@ -198,6 +210,11 @@ func (h *SharingHandler) DownloadSharedProjectTrack(w http.ResponseWriter, r *ht
 	if err != nil {
 		return apperr.NewNotFound("no audio file available")
 	}
+
+	if track.Artist.Valid && track.Artist.String != "" {
+		_ = transcoding.UpdateAudioArtist(trackFile.FilePath, track.Artist.String)
+	}
+
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+track.Title+"."+trackFile.Format+"\"")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, trackFile.FilePath)

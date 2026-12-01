@@ -6,6 +6,7 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { ApiError } from "../api/client";
 import { motion, AnimatePresence } from "motion/react";
+import { Loader2 } from "lucide-react";
 
 interface LoginFormProps {
   buttonText?: string;
@@ -135,7 +136,7 @@ export function LoginForm({
         <div className="space-y-2">
           <Label
             htmlFor="username"
-            className="text-[#7c7c7c] text-base font-light ml-5"
+            className="text-[#7c7c7c] text-base font-light ml-0.5"
             style={{ fontFamily: '"IBM Plex Mono", monospace' }}
           >
             username
@@ -156,7 +157,7 @@ export function LoginForm({
             }}
             disabled={isLoading}
             className="border-[#353333]/50 text-white text-lg
-            md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+            md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
             style={{
               background:
                 "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -167,7 +168,7 @@ export function LoginForm({
         <div className="space-y-2">
           <Label
             htmlFor="password"
-            className="text-[#7c7c7c] text-base font-light ml-5"
+            className="text-[#7c7c7c] text-base font-light ml-0.5"
             style={{ fontFamily: '"IBM Plex Mono", monospace' }}
           >
             password
@@ -187,8 +188,8 @@ export function LoginForm({
               }
             }}
             disabled={isLoading}
-            className="border-[#353333]/50 text-white text-lg
-            md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+            className="border-[#353333]/50 text-white text-2xl tracking-widest placeholder:text-lg placeholder:tracking-normal
+            md:text-2xl placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
             style={{
               background:
                 "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -222,7 +223,14 @@ export function LoginForm({
               }}
               className="absolute inset-0 flex items-center justify-center"
             >
-              {isLoading ? "" : buttonText}
+              {isLoading ? (
+                <span className="inline-flex items-center">
+                  <Loader2 className="size-4 animate-spin mr-2" />
+                  Signing in...
+                </span>
+              ) : (
+                buttonText
+              )}
             </motion.div>
           </AnimatePresence>
         </Button>

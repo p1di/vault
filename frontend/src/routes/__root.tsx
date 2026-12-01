@@ -8,6 +8,8 @@ import { useEffect, useState } from "react";
 
 import { toast as sonnerToast, Toaster } from "sonner";
 import MusicPlayer from "../components/MusicPlayer";
+import ImportUntitledModal from "../components/modals/ImportUntitledModal";
+import UntitledImportDock from "../components/UntitledImportDock";
 import { useAuth } from "../contexts/AuthContext";
 import { Button } from "../components/ui/button";
 import { checkUsersExist } from "../api/auth";
@@ -177,10 +179,12 @@ function RootComponent() {
   return (
     <>
       <Outlet />
-      {isAuthenticated && !isSetupRoute && <MusicPlayer hideControls={isProfileRoute} />}
+      {!isSetupRoute && <MusicPlayer hideControls={isProfileRoute} />}
+      <ImportUntitledModal />
+      <UntitledImportDock />
       <Toaster
         position="top-center"
-        offset="16px"
+        offset="calc(env(safe-area-inset-top, 0px) + 16px)"
         style={{
           width: "100%",
           maxWidth: "100vw",

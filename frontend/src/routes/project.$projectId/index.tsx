@@ -1,11 +1,23 @@
-import { DotIcon, Shuffle, Play, Pause, LinkIcon, Users } from "lucide-react";
+import {
+  DotIcon,
+  Shuffle,
+  Play,
+  Pause,
+  LinkIcon,
+  Users,
+  Calendar,
+  X,
+  Pencil,
+  ArrowDownToLine,
+  CheckCircle2,
+  Loader2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useWebHaptics } from "web-haptics/react";
+import { useVaultHaptics } from "@/lib/haptics";
 import AlbumCover from "@/components/AlbumCover";
 import NotesPanel from "@/components/NotesPanel";
 import LinkNotAvailable from "@/components/LinkNotAvailable";
-import { createFileRoute } from "@tanstack/react-router";
-import { Filter } from "virtual:refractionFilter?width=48&height=48&radius=16&bezelWidth=12&glassThickness=40&refractiveIndex=1.45&bezelType=convex_squircle";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   useState,
   useEffect,
@@ -16,12 +28,18 @@ import {
 import type React from "react";
 import { motion, AnimatePresence } from "motion/react";
 import type { DropResult } from "@hello-pangea/dnd";
-import { useProject, projectKeys } from "@/hooks/useProjects";
+import StreamingLinksBadges from "@/components/StreamingLinksBadges";
+import StreamingLinksModal from "@/components/modals/StreamingLinksModal";
+import ArtistTagInput from "@/components/ArtistTagInput";
+import { useProject, useUpdateProject, projectKeys } from "@/hooks/useProjects";
 import { useTracks } from "@/hooks/useTracks";
+import { artistKeys } from "@/hooks/useArtists";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
+import { useOfflineDownloads } from "@/hooks/useOfflineDownloads";
 import { toast } from "@/routes/__root";
-import { uploadTrack, reorderTracks } from "@/api/tracks";
+import { uploadTrack, reorderTracks, updateTrack } from "@/api/tracks";
 import { uploadVersion } from "@/api/versions";
 import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 import { trackKeys } from "@/hooks/useTracks";
@@ -30,8 +48,9 @@ import { uploadProjectCover, fetchProjectCover } from "@/api/projects";
 import { useProjectCoverImage } from "@/hooks/useProjectCoverImage";
 import type { Track, VisibilityStatus } from "@/types/api";
 import { formatTrackDuration, formatDurationLong } from "@/lib/duration";
+import { formatReleaseDate, toDateInputValue } from "@/lib/releaseDate";
+import { parseArtists } from "@/lib/artists";
 
-import { usePlayButtonAnimation } from "@/hooks/usePlayButtonAnimation";
 import { useProjectSearch } from "@/hooks/useProjectSearch";
 import { useFileDragUpload } from "@/hooks/useFileDragUpload";
 import { useScrollToTrack } from "@/hooks/useScrollToTrack";
@@ -52,14 +71,21 @@ function ProjectPage() {
   return <ProjectPageContent key={projectId} projectId={projectId} />;
 }
 
-function ProjectPageContent({ projectId }: { projectId: string }) {
-  const haptic = useWebHaptics();
+export function ProjectPageContent({
+  projectId,
+  trackNumber,
+}: {
+  projectId: string;
+  trackNumber?: string;
+}) {
+  const haptic = useVaultHaptics();
+  const lightweightMode = useLightweightMode();
   const { user } = useAuth();
   const { data: project, isLoading: projectLoading } = useProject(projectId);
   const { data: apiTracks = [], isLoading: tracksLoading } = useTracks(
     project ? project.id : null,
   );
-  const isProjectOwned = project && user ? project.user_id === user.id : true;
+  const isProjectOwned = project && user ? project.user_id === user.id : false;
 
   const { data: sharedProjects = [] } = useQuery({
     queryKey: ["shared-projects"],
@@ -91,13 +117,14 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
   );
   const coverInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const releaseDatePickerRef = useRef<HTMLInputElement>(null);
   const {
     play,
     pause,
     isPlaying,
     currentTrack,
-    previewProgress,
     clearQueue,
+    addToQueue,
     addProjectToQueue,
     setProjectTracks,
     toggleShuffle,
@@ -106,7 +133,40 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
 
   const tracks = useMemo(() => apiTracks || [], [apiTracks]);
 
-  const playButton = usePlayButtonAnimation();
+  const {
+    isProjectOffline,
+    isTrackDownloading,
+    downloadProject,
+    removeProjectOffline,
+  } = useOfflineDownloads();
+  const [isSavingOffline, setIsSavingOffline] = useState(false);
+
+  const allOffline = isProjectOffline(tracks);
+  const isDownloadingAnyTrack = tracks.some((t) =>
+    isTrackDownloading(t.public_id),
+  );
+  const isOfflineBusy = isSavingOffline || isDownloadingAnyTrack;
+
+  const handleToggleOfflineProject = async () => {
+    if (!project || tracks.length === 0 || isOfflineBusy) return;
+    haptic.trigger("medium");
+    setIsSavingOffline(true);
+    try {
+      if (allOffline) {
+        await removeProjectOffline(tracks, project.public_id);
+        toast.success("Removed offline project files");
+      } else {
+        const count = await downloadProject(project, tracks);
+        toast.success(
+          `Saved ${count} track${count === 1 ? "" : "s"} for offline playback`,
+        );
+      }
+    } catch {
+      toast.error("Failed to save project for offline playback");
+    } finally {
+      setIsSavingOffline(false);
+    }
+  };
 
   const editing = useProjectEditing({
     project: project ?? undefined,
@@ -124,6 +184,58 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
   const [isCoverModalOpen, setIsCoverModalOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isVersionsModalOpen, setIsVersionsModalOpen] = useState(false);
+  const [isStreamingModalOpen, setIsStreamingModalOpen] = useState(false);
+  const updateProject = useUpdateProject();
+
+  const handleSaveStreamingLinks = async (linksJson: string) => {
+    if (!project) return;
+    await updateProject.mutateAsync({
+      id: project.public_id,
+      data: { streaming_links: linksJson },
+    });
+  };
+
+  const handleSaveTrackArtist = useCallback(
+    async (track: Track, nextArtist: string) => {
+      if (!project) return;
+      try {
+        await updateTrack(track.public_id, { artist: nextArtist.trim() });
+        queryClient.invalidateQueries({ queryKey: trackKeys.list(project.id) });
+        queryClient.invalidateQueries({
+          queryKey: trackKeys.detail(track.public_id),
+        });
+        queryClient.invalidateQueries({ queryKey: artistKeys.all });
+        queryClient.invalidateQueries({ queryKey: ["tracks"] });
+        toast.success(
+          nextArtist.trim()
+            ? "Track artist updated"
+            : "Track artist reset to project default",
+        );
+      } catch (_err) {
+        toast.error("Failed to update track artist");
+      }
+    },
+    [project, queryClient],
+  );
+  const handleTrackAddToQueue = useCallback(
+    (track: Track) => {
+      if (!project) return;
+      addToQueue({
+        id: track.public_id,
+        title: String(track.title),
+        artist: track.artist || project.author_override,
+        projectName: String(project.name),
+        coverUrl: projectCoverImage,
+        projectId: project.public_id,
+        projectCoverUrl: project.cover_url ?? undefined,
+        waveform: track.waveform,
+        versionId: track.active_version_id ?? undefined,
+      });
+      toast.success(`Added "${track.title}" to queue`);
+    },
+    [project, projectCoverImage, addToQueue],
+  );
+
   const [versionUploadTrack, setVersionUploadTrack] = useState<Track | null>(
     null,
   );
@@ -193,9 +305,43 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
 
   handleTrackClickRef.current = handleTrackClick;
 
+  const hasHandledTrackNumberRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      !trackNumber ||
+      hasHandledTrackNumberRef.current ||
+      tracks.length === 0 ||
+      !project
+    ) {
+      return;
+    }
+
+    const trackIndex = parseInt(trackNumber, 10) - 1;
+    if (trackIndex >= 0 && trackIndex < tracks.length) {
+      hasHandledTrackNumberRef.current = true;
+      const targetTrack = tracks[trackIndex];
+      handleTrackClick(targetTrack);
+      scrollToTrack.setFadeHighlightedTrackId(targetTrack.public_id);
+      setTimeout(() => {
+        scrollToTrack.setFadeHighlightedTrackId(null);
+      }, 2500);
+      requestAnimationFrame(() => {
+        const el = document.querySelector(
+          `[data-track-id="${targetTrack.public_id}"]`,
+        );
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }
+  }, [trackNumber, tracks, project, handleTrackClick, scrollToTrack]);
+
   const handleUpload = useCallback(
     async (files: File[]) => {
       if (!project) return;
+      if (!user) {
+        toast.error("Please sign in to add tracks to this project");
+        return;
+      }
       if (!canEditProject) {
         toast.error("You don't have permission to add tracks to this project");
         return;
@@ -234,6 +380,10 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
 
   const handleVersionUpload = useCallback(
     async (trackId: string, file: File) => {
+      if (!user) {
+        toast.error("Please sign in to upload versions");
+        return;
+      }
       try {
         await uploadVersion(trackId, file);
         toast.success("Version uploaded successfully");
@@ -549,6 +699,7 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
       waveform: selectedTrack.waveform || undefined,
       visibility_status: (selectedTrack.visibility_status ||
         "private") as VisibilityStatus,
+      lyrics: selectedTrack.lyrics,
     };
   }, [selectedTrack]);
 
@@ -584,7 +735,7 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
   return (
     <>
       <div
-        className="mx-auto max-w-7xl px-6 md:pt-30 pt-30 pb-40 relative"
+        className="mx-auto max-w-7xl px-2.5 sm:px-6 md:pt-30 pt-30 pb-40 relative"
         onDragEnter={fileDrag.handlePageDragEnter}
         onDragLeave={fileDrag.handlePageDragLeave}
         onDragOver={fileDrag.handlePageDragOver}
@@ -592,7 +743,7 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
         onClick={search.handleBackgroundClick}
       >
         <div
-          className={`fixed inset-0 z-1000 pointer-events-none transition-opacity backdrop-blur-sm duration-200 ${
+          className={`fixed inset-0 z-1000 pointer-events-none transition-opacity ${lightweightMode ? "" : "backdrop-blur-sm"} duration-200 ${
             fileDrag.isFileDragging
               ? "opacity-100"
               : "opacity-0 pointer-events-none"
@@ -641,7 +792,6 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
                     ? tracks.some((t) => t.public_id === currentTrack.id)
                     : false
                 }
-                playbackProgress={previewProgress}
               />
               <input
                 ref={coverInputRef}
@@ -678,6 +828,40 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
                   placeholder="Project name"
                 />
                 <div className="flex items-center gap-2 shrink-0">
+                  {tracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        void handleToggleOfflineProject();
+                        blurOnClick(e);
+                      }}
+                      disabled={isOfflineBusy}
+                      aria-label={
+                        isOfflineBusy
+                          ? "Saving offline"
+                          : allOffline
+                            ? "Remove offline download"
+                            : "Download for offline"
+                      }
+                      title={
+                        isOfflineBusy
+                          ? "Saving offline..."
+                          : allOffline
+                            ? "Saved offline (tap to remove)"
+                            : "Download for offline"
+                      }
+                      className="size-10 rounded-2xl border border-[#353333] bg-[#201f1f]/90 hover:bg-[#262626] active:scale-92 transition-all duration-150 cursor-pointer flex items-center justify-center disabled:opacity-70"
+                    >
+                      {isOfflineBusy ? (
+                        <Loader2 className="size-4.5 animate-spin text-white" />
+                      ) : allOffline ? (
+                        <CheckCircle2 className="size-4.5 text-emerald-400 animate-vault-pop" />
+                      ) : (
+                        <ArrowDownToLine className="size-4.5 text-white/85" />
+                      )}
+                    </button>
+                  )}
+
                   <Button
                     variant="ghost"
                     size="icon"
@@ -694,15 +878,7 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
                     <Shuffle className="size-5" />
                   </Button>
 
-                  <Filter
-                    id="project-play-button-filter"
-                    blur={playButton.blur}
-                    scaleRatio={playButton.scaleRatio}
-                    specularOpacity={playButton.specularOpacity}
-                    specularSaturation={playButton.specularSaturation}
-                  />
-
-                  <motion.button
+                  <button
                     type="button"
                     aria-label={
                       isPlaying &&
@@ -711,76 +887,269 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
                         ? "Pause"
                         : "Play"
                     }
-                    className="shadow-md size-12 rounded-2xl flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
-                    style={{
-                      backdropFilter: "url(#project-play-button-filter)",
-                      backgroundColor: playButton.backgroundColor,
-                      scale: playButton.scaleSpring,
+                    className="size-12 rounded-2xl border border-[#353333] bg-gradient-to-b from-[#353333] to-[#1d1d1d] shadow-lg active:scale-92 hover:scale-[1.03] transition-transform duration-150 cursor-pointer flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
+                    onClick={() => {
+                      handlePlayPause();
+                      haptic.trigger("medium");
                     }}
-                    onClick={() => { handlePlayPause(); haptic.trigger("medium"); }}
                     disabled={tracks.length === 0}
-                    onMouseDown={() => playButton.pointerDown.set(1)}
-                    onMouseUp={() => playButton.pointerDown.set(0)}
-                    onMouseLeave={() => playButton.pointerDown.set(0)}
                   >
                     {isPlaying &&
                     currentTrack &&
                     tracks.some((t) => t.public_id === currentTrack.id) ? (
-                      <Pause className="size-5" fill="white" />
+                      <Pause className="size-5 animate-vault-pop" fill="white" stroke="white" />
                     ) : (
-                      <Play className="size-5" fill="white" />
+                      <Play className="size-5 animate-vault-pop" fill="white" stroke="white" />
                     )}
-                  </motion.button>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-center text-muted-foreground text-md gap-0 relative z-10">
+              <div className="flex flex-wrap items-center text-muted-foreground text-md gap-y-1 gap-0 relative z-10">
                 {(isInSharedProject || (project as any).is_shared) && (
                   <Users className="w-3 h-3 mr-1.5 shrink-0" />
                 )}
                 {project.visibility_status !== "private" && (
                   <LinkIcon className="w-4 h-4 mr-2 shrink-0" />
                 )}
-                <span
-                  ref={editing.authorMeasureRef}
-                  className="absolute invisible whitespace-pre text-muted-foreground text-md"
-                  aria-hidden="true"
-                >
-                  {editing.projectAuthor ||
-                    sharedProject?.shared_by_username ||
-                    user?.username ||
-                    "Author name"}
-                </span>
-                <input
-                  ref={editing.authorInputRef}
-                  value={editing.projectAuthor}
-                  onChange={(e) => editing.setProjectAuthor(e.target.value)}
-                  onFocus={() => editing.setIsEditingAuthor(true)}
-                  onBlur={() => {
-                    editing.setIsEditingAuthor(false);
-                    editing.handleSaveProjectAuthor();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                  className="bg-transparent border-none p-0 m-0 h-auto outline-none text-muted-foreground placeholder:text-muted-foreground/50 cursor-text focus:outline-none focus:ring-0 shrink-0"
-                  placeholder={
-                    sharedProject?.shared_by_username ||
-                    user?.username ||
-                    "Author name"
-                  }
-                  disabled={isInSharedProject}
-                  style={{
-                    width:
-                      editing.authorInputWidth > 0
-                        ? `${editing.authorInputWidth}px`
-                        : "auto",
-                  }}
-                />
+                {!isInSharedProject && canEditProject && editing.isEditingAuthor ? (
+                  <div className="w-full max-w-sm my-1">
+                    <ArtistTagInput
+                      value={editing.projectAuthor}
+                      onChange={editing.setProjectAuthor}
+                      onCommit={(formatted) => {
+                        editing.handleSaveProjectAuthor(formatted);
+                        queryClient.invalidateQueries({
+                          queryKey: trackKeys.list(project.id),
+                        });
+                        queryClient.invalidateQueries({
+                          queryKey: artistKeys.all,
+                        });
+                      }}
+                      onCancel={() => {
+                        editing.setProjectAuthor(
+                          project.author_override || user?.username || "",
+                        );
+                        editing.setIsEditingAuthor(false);
+                      }}
+                      placeholder="Add project artist..."
+                      compact
+                      showSaveButton
+                      autoFocus
+                    />
+                  </div>
+                ) : (
+                  <div className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                    {(() => {
+                      const artistNames = parseArtists(
+                        editing.projectAuthor ||
+                          sharedProject?.shared_by_username ||
+                          user?.username ||
+                          "",
+                      );
+                      if (artistNames.length === 0) {
+                        return (
+                          <span className="text-muted-foreground/60">
+                            Unknown artist
+                          </span>
+                        );
+                      }
+                      return artistNames.map((artistName, idx) => (
+                        <span
+                          key={`${artistName}-${idx}`}
+                          className="inline-flex items-center"
+                        >
+                          {idx > 0 && <span className="mr-1">,</span>}
+                          <Link
+                            to="/artist/$artistName"
+                            params={{ artistName }}
+                            className="hover:text-white transition-colors"
+                            title={`View ${artistName}'s artist page`}
+                          >
+                            {artistName}
+                          </Link>
+                          <Link
+                            to="/artist/$artistName"
+                            params={{ artistName }}
+                            className="ml-0.5 text-xs text-white/40 hover:text-white transition-colors"
+                            aria-label={`Open ${artistName} artist page`}
+                          >
+                            ↗
+                          </Link>
+                        </span>
+                      ));
+                    })()}
+                    {!isInSharedProject && canEditProject && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          editing.setProjectAuthor(
+                            project.author_override || user?.username || "",
+                          );
+                          editing.setIsEditingAuthor(true);
+                        }}
+                        className="ml-1 inline-flex items-center justify-center size-6 rounded-lg text-white/40 hover:text-white hover:bg-[#232323] transition-colors cursor-pointer"
+                        title="Edit or add artists"
+                        aria-label="Edit project artists"
+                      >
+                        <Pencil className="size-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {(project.release_date || canEditProject) && (
+                  <>
+                    <DotIcon className="w-4 shrink-0" />
+                    {canEditProject && editing.isEditingReleaseDate ? (
+                      <div className="inline-flex items-center gap-1 bg-[#141414] border border-[#353333] focus-within:border-white/40 rounded-lg px-2 py-0.5">
+                        <input
+                          ref={editing.releaseDateInputRef}
+                          type="text"
+                          value={editing.projectReleaseDate}
+                          onChange={(e) =>
+                            editing.setProjectReleaseDate(e.target.value)
+                          }
+                          onBlur={(e) => {
+                            if (
+                              e.relatedTarget &&
+                              e.currentTarget.parentElement?.contains(
+                                e.relatedTarget as Node,
+                              )
+                            ) {
+                              return;
+                            }
+                            editing.handleSaveProjectReleaseDate();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              editing.handleSaveProjectReleaseDate();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              editing.setProjectReleaseDate(
+                                project.release_date || "",
+                              );
+                              editing.setIsEditingReleaseDate(false);
+                            }
+                          }}
+                          placeholder="YYYY-MM-DD or 2018"
+                          className="w-32 bg-transparent border-none p-0 text-xs text-white placeholder:text-white/35 outline-none focus:ring-0"
+                          style={{ fontFamily: '"IBM Plex Mono", monospace' }}
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const picker = releaseDatePickerRef.current;
+                            if (!picker) return;
+                            if (typeof picker.showPicker === "function") {
+                              picker.showPicker();
+                            } else {
+                              picker.click();
+                            }
+                          }}
+                          className="text-[#919191] hover:text-white transition-colors cursor-pointer p-0.5"
+                          title="Pick calendar date"
+                          aria-label="Pick calendar date"
+                        >
+                          <Calendar className="size-3.5" />
+                        </button>
+                        <input
+                          ref={releaseDatePickerRef}
+                          type="date"
+                          value={toDateInputValue(editing.projectReleaseDate)}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              editing.handleSaveProjectReleaseDate(
+                                e.target.value,
+                              );
+                            }
+                          }}
+                          tabIndex={-1}
+                          aria-hidden="true"
+                          className="sr-only"
+                        />
+                        {editing.projectReleaseDate.trim() && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() =>
+                              editing.handleSaveProjectReleaseDate("")
+                            }
+                            className="text-[#919191] hover:text-white transition-colors cursor-pointer p-0.5"
+                            title="Clear release date"
+                            aria-label="Clear release date"
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ) : canEditProject ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          editing.setProjectReleaseDate(
+                            project.release_date || "",
+                          );
+                          editing.setIsEditingReleaseDate(true);
+                        }}
+                        className={`inline-flex items-center gap-1 transition-colors cursor-pointer rounded-lg px-1 -mx-1 hover:bg-[#232323] ${
+                          project.release_date
+                            ? "text-muted-foreground hover:text-white"
+                            : "text-white/40 hover:text-white/80 text-sm"
+                        }`}
+                        title={
+                          project.release_date
+                            ? "Edit release date"
+                            : "Add custom release date"
+                        }
+                      >
+                        {project.release_date ? (
+                          <span>{formatReleaseDate(project.release_date)}</span>
+                        ) : (
+                          <>
+                            <Calendar className="size-3.5" />
+                            <span>Release date</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <span>{formatReleaseDate(project.release_date)}</span>
+                    )}
+                  </>
+                )}
                 <DotIcon className="w-4 shrink-0" />
                 <span>{tracks.length} tracks</span>
                 <DotIcon className="w-4 shrink-0" />
                 <span>{totalDuration}</span>
+              </div>
+
+              {/* Project Description */}
+              {canEditProject ? (
+                <div className="mt-3 relative z-10 max-w-2xl">
+                  <textarea
+                    value={editing.projectDescription}
+                    onChange={(e) => editing.setProjectDescription(e.target.value)}
+                    onBlur={() => editing.handleSaveProjectDescription()}
+                    placeholder="Add project description..."
+                    rows={2}
+                    className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-white/20 rounded-xl px-2.5 py-1.5 text-sm text-white/80 placeholder:text-white/30 resize-none transition-colors outline-none focus:ring-0 leading-relaxed"
+                  />
+                </div>
+              ) : project.description ? (
+                <div className="mt-2.5 relative z-10 max-w-2xl text-sm text-white/70 leading-relaxed whitespace-pre-line px-1">
+                  {project.description}
+                </div>
+              ) : null}
+
+              {/* Streaming Links */}
+              <div className="mt-3 relative z-10">
+                <StreamingLinksBadges
+                  linksJson={project.streaming_links}
+                  canEdit={!!canEditProject}
+                  onEdit={() => setIsStreamingModalOpen(true)}
+                />
               </div>
             </div>
 
@@ -811,6 +1180,8 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
               handlePageDragOver={fileDrag.handlePageDragOver}
               handleTrackDrop={fileDrag.handleTrackDrop}
               onMoreClick={handleMoreClick}
+              onAddToQueue={handleTrackAddToQueue}
+              onUpdateTrackArtist={canEditProject ? handleSaveTrackArtist : undefined}
               isDraggable={!!canEditProject}
             />
 
@@ -834,7 +1205,7 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
                   transition={{ duration: 0.4, ease: [0.32, 0.72, 0, 1] }}
                   className="absolute right-6 top-0 bottom-0 w-[calc(50%-1.25rem)] pt-10 md:pt-0"
                 >
-                  <div className="md:sticky md:top-31 md:self-start backdrop-blur-sm rounded-2xl p-6  border-white/10">
+                  <div className={`md:sticky md:top-31 md:self-start ${lightweightMode ? "" : "backdrop-blur-sm"} rounded-2xl p-6  border-white/10`}>
                     {notesTrack ? (
                       <NotesPanel
                         mode="track"
@@ -869,6 +1240,11 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
 
       <ProjectModals
         selectedTrack={selectedTrack}
+        trackNumber={
+          selectedTrack
+            ? tracks.findIndex((t) => t.public_id === selectedTrack.public_id) + 1
+            : undefined
+        }
         trackDetailsData={trackDetailsData}
         isModalOpen={isModalOpen}
         onCloseModal={handleCloseModal}
@@ -921,6 +1297,13 @@ function ProjectPageContent({ projectId }: { projectId: string }) {
         notesTrack={notesTrack}
         isGlobalSearchOpen={search.isGlobalSearchOpen}
         onCloseGlobalSearch={() => search.setIsGlobalSearchOpen(false)}
+      />
+
+      <StreamingLinksModal
+        isOpen={isStreamingModalOpen}
+        onClose={() => setIsStreamingModalOpen(false)}
+        initialLinks={project.streaming_links}
+        onSave={handleSaveStreamingLinks}
       />
     </>
   );

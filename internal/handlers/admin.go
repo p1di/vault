@@ -10,17 +10,20 @@ import (
 	"bungleware/vault/internal/db"
 	sqlc "bungleware/vault/internal/db/sqlc"
 	"bungleware/vault/internal/httputil"
+	"bungleware/vault/internal/storage"
 )
 
 type AdminHandler struct {
 	db         *db.DB
 	authConfig auth.Config
+	storage    storage.Storage
 }
 
-func NewAdminHandler(database *db.DB, authConfig auth.Config) *AdminHandler {
+func NewAdminHandler(database *db.DB, authConfig auth.Config, storage storage.Storage) *AdminHandler {
 	return &AdminHandler{
 		db:         database,
 		authConfig: authConfig,
+		storage:    storage,
 	}
 }
 
@@ -290,6 +293,24 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) error 
 
 	if adminCount <= 1 && admin.ID == userID {
 		return apperr.NewForbidden("cannot delete the last admin user")
+	}
+
+	// Clean up all project files on disk for this user before deleting records
+	if h.storage != nil {
+		rows, err := h.db.QueryContext(ctx, "SELECT public_id FROM projects WHERE user_id = ?", userID)
+		if err == nil {
+			var projectIDs []string
+			for rows.Next() {
+				var pid string
+				if err := rows.Scan(&pid); err == nil && pid != "" {
+					projectIDs = append(projectIDs, pid)
+				}
+			}
+			rows.Close()
+			for _, pid := range projectIDs {
+				_ = h.storage.DeleteProject(ctx, storage.DeleteProjectInput{ProjectPublicID: pid})
+			}
+		}
 	}
 
 	err = h.db.Queries.DeleteUserByID(ctx, userID)

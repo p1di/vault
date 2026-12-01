@@ -7,6 +7,33 @@ import type {
   AuthResponse,
 } from "../types/api";
 import * as authApi from "../api/auth";
+import { clearStoredAuthTokens, setStoredAuthTokens } from "../api/client";
+import { clearPersistedQueryCache } from "../integrations/tanstack-query/root-provider";
+
+const CACHED_USER_KEY = "vault-cached-user";
+
+function readCachedUser(): User | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CACHED_USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(user: User | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (user) {
+      window.localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    } else {
+      window.localStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface AuthContextType {
 	user: User | null;
@@ -27,36 +54,78 @@ interface AuthProviderProps {
 }
 
 export function AuthProvider({ children }: AuthProviderProps) {
-	const [user, setUser] = useState<User | null>(null);
-	const [isLoading, setIsLoading] = useState(true);
+	const [user, setUser] = useState<User | null>(() => readCachedUser());
+	const [isLoading, setIsLoading] = useState(() => !readCachedUser());
+
+	const updateUser = (nextUser: User | null) => {
+		setUser(nextUser);
+		writeCachedUser(nextUser);
+	};
 
 	useEffect(() => {
+		let cancelled = false;
+		const safetyTimer = window.setTimeout(() => {
+			if (!cancelled) {
+				setIsLoading(false);
+			}
+		}, 4500);
+
 		const initAuth = async () => {
 			try {
 				await authApi.refresh();
 				const userData = await authApi.getMe();
-				setUser(userData);
+				if (!cancelled) {
+					updateUser(userData);
+				}
 			} catch (error: any) {
-				setUser(null);
+				const status = error?.status ?? error?.response?.status;
+				if (!cancelled) {
+					if (status === 401 || status === 403) {
+						clearStoredAuthTokens();
+						updateUser(null);
+					} else if (typeof navigator === "undefined" || navigator.onLine) {
+						if (!readCachedUser()) {
+							updateUser(null);
+						}
+					}
+				}
 			}
-			setIsLoading(false);
+			window.clearTimeout(safetyTimer);
+			if (!cancelled) {
+				setIsLoading(false);
+			}
 		};
 
     initAuth();
+    const handleAuthExpired = () => {
+      if (!cancelled) {
+        updateUser(null);
+        setIsLoading(false);
+      }
+    };
+    window.addEventListener("vault-auth-expired", handleAuthExpired);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(safetyTimer);
+      window.removeEventListener("vault-auth-expired", handleAuthExpired);
+    };
   }, []);
 
 	const login = async (credentials: LoginRequest) => {
 		const response: AuthResponse = await authApi.login(credentials);
-		setUser(response.user);
+		setStoredAuthTokens(response.access_token, response.refresh_token);
+		updateUser(response.user);
 	};
 
 	const register = async (data: RegisterRequest) => {
 		const response: AuthResponse = await authApi.register(data);
-		setUser(response.user);
+		setStoredAuthTokens(response.access_token, response.refresh_token);
+		updateUser(response.user);
 	};
 
 	const setAuthFromResponse = (response: AuthResponse) => {
-		setUser(response.user);
+		setStoredAuthTokens(response.access_token, response.refresh_token);
+		updateUser(response.user);
 	};
 
 	const logout = async () => {
@@ -64,13 +133,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
 			await authApi.logout();
 		} catch {
 		}
-		setUser(null);
+		clearStoredAuthTokens();
+		updateUser(null);
+		clearPersistedQueryCache();
 	};
 
   const refreshUser = async () => {
 		try {
 			const userData = await authApi.getMe();
-			setUser(userData);
+			updateUser(userData);
 		} catch (error) {
 			await logout();
 		}
@@ -79,7 +150,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const updateUsername = async (username: string) => {
     try {
       const updatedUser = await authApi.updateUsername(username);
-      setUser(updatedUser);
+      updateUser(updatedUser);
     } catch (error) {
       throw error;
     }

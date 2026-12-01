@@ -82,10 +82,11 @@ func (h *FoldersHandler) CreateFolder(w http.ResponseWriter, r *http.Request) er
 
 // ListFolders returns folders for the current user. Query param parent_id (optional): if omitted, returns root folders.
 func (h *FoldersHandler) ListFolders(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	if userID == 0 {
+		return httputil.OKResult(w, []FolderResponse{})
 	}
+	effectiveUserID := int64(userID)
 
 	parentIDStr := r.URL.Query().Get("parent_id")
 
@@ -93,7 +94,7 @@ func (h *FoldersHandler) ListFolders(w http.ResponseWriter, r *http.Request) err
 
 	if parentIDStr == "" {
 		var err error
-		folders, err = h.db.ListFoldersByUser(r.Context(), int64(userID))
+		folders, err = h.db.ListFoldersByUser(r.Context(), effectiveUserID)
 		if err != nil {
 			return apperr.NewInternal("failed to query folders", err)
 		}
@@ -104,7 +105,7 @@ func (h *FoldersHandler) ListFolders(w http.ResponseWriter, r *http.Request) err
 		}
 		var err error
 		folders, err = h.db.ListFoldersByParent(r.Context(), sqlc.ListFoldersByParentParams{
-			UserID:   int64(userID),
+			UserID:   effectiveUserID,
 			ParentID: sql.NullInt64{Int64: parentID, Valid: true},
 		})
 		if err != nil {
@@ -120,12 +121,13 @@ func (h *FoldersHandler) ListFolders(w http.ResponseWriter, r *http.Request) err
 }
 
 func (h *FoldersHandler) ListAllFolders(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	if userID == 0 {
+		return httputil.OKResult(w, []FolderResponse{})
 	}
+	effectiveUserID := int64(userID)
 
-	folders, err := h.db.ListAllFoldersByUser(r.Context(), int64(userID))
+	folders, err := h.db.ListAllFoldersByUser(r.Context(), effectiveUserID)
 	if err != nil {
 		return apperr.NewInternal("failed to query folders", err)
 	}
@@ -138,9 +140,10 @@ func (h *FoldersHandler) ListAllFolders(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *FoldersHandler) GetFolder(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	effectiveUserID := int64(userID)
+	if effectiveUserID == 0 {
+		effectiveUserID = h.db.GetDefaultUserID(r.Context())
 	}
 
 	id, err := httputil.PathInt64(r, "id")
@@ -150,7 +153,7 @@ func (h *FoldersHandler) GetFolder(w http.ResponseWriter, r *http.Request) error
 
 	folder, err := h.db.GetFolder(r.Context(), sqlc.GetFolderParams{
 		ID:     id,
-		UserID: int64(userID),
+		UserID: effectiveUserID,
 	})
 	if err := httputil.HandleDBError(err, "folder not found", "failed to query folder"); err != nil {
 		return err
@@ -224,7 +227,7 @@ func (h *FoldersHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) er
 	return httputil.OKResult(w, convertFolder(folder))
 }
 
-func (h *FoldersHandler) deleteFolderRecursive(ctx context.Context, folderID, userID int64) error {
+func (h *FoldersHandler) deleteFolderRecursive(ctx context.Context, folderID, userID int64, deleteContents bool) error {
 	projects, err := h.db.ListProjectsInFolder(ctx, sqlc.ListProjectsInFolderParams{
 		FolderID: sql.NullInt64{Int64: folderID, Valid: true},
 		UserID:   userID,
@@ -234,14 +237,21 @@ func (h *FoldersHandler) deleteFolderRecursive(ctx context.Context, folderID, us
 	}
 
 	for _, project := range projects {
-		_, err := h.db.UpdateProjectFolder(ctx, sqlc.UpdateProjectFolderParams{
-			FolderID: sql.NullInt64{Valid: false},
-			Column2:  nil,
-			ID:       project.ID,
-			UserID:   userID,
-		})
-		if err != nil {
-			return err
+		if deleteContents {
+			_ = h.db.DeleteProject(ctx, sqlc.DeleteProjectParams{
+				ID:     project.ID,
+				UserID: userID,
+			})
+		} else {
+			_, err := h.db.UpdateProjectFolder(ctx, sqlc.UpdateProjectFolderParams{
+				FolderID: sql.NullInt64{Valid: false},
+				Column2:  nil,
+				ID:       project.ID,
+				UserID:   userID,
+			})
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -272,7 +282,7 @@ func (h *FoldersHandler) deleteFolderRecursive(ctx context.Context, folderID, us
 	}
 
 	for _, subfolder := range subfolders {
-		if err := h.deleteFolderRecursive(ctx, subfolder.ID, userID); err != nil {
+		if err := h.deleteFolderRecursive(ctx, subfolder.ID, userID, deleteContents); err != nil {
 			return err
 		}
 	}
@@ -294,7 +304,8 @@ func (h *FoldersHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 
-	err = h.deleteFolderRecursive(r.Context(), id, int64(userID))
+	deleteContents := r.URL.Query().Get("delete_contents") == "true"
+	err = h.deleteFolderRecursive(r.Context(), id, int64(userID), deleteContents)
 	if err != nil {
 		return apperr.NewInternal("failed to delete folder", err)
 	}
@@ -399,9 +410,10 @@ func (h *FoldersHandler) EmptyFolder(w http.ResponseWriter, r *http.Request) err
 }
 
 func (h *FoldersHandler) GetFolderContents(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	effectiveUserID := int64(userID)
+	if effectiveUserID == 0 {
+		effectiveUserID = h.db.GetDefaultUserID(r.Context())
 	}
 
 	id, err := httputil.PathInt64(r, "id")
@@ -411,14 +423,14 @@ func (h *FoldersHandler) GetFolderContents(w http.ResponseWriter, r *http.Reques
 
 	folder, err := h.db.GetFolder(r.Context(), sqlc.GetFolderParams{
 		ID:     id,
-		UserID: int64(userID),
+		UserID: effectiveUserID,
 	})
 	if err := httputil.HandleDBError(err, "folder not found", "failed to query folder"); err != nil {
 		return err
 	}
 
 	subfolders, err := h.db.ListFoldersByParent(r.Context(), sqlc.ListFoldersByParentParams{
-		UserID:   int64(userID),
+		UserID:   effectiveUserID,
 		ParentID: sql.NullInt64{Int64: id, Valid: true},
 	})
 	if err != nil {
@@ -427,18 +439,21 @@ func (h *FoldersHandler) GetFolderContents(w http.ResponseWriter, r *http.Reques
 
 	projects, err := h.db.ListProjectsInFolder(r.Context(), sqlc.ListProjectsInFolderParams{
 		FolderID: sql.NullInt64{Int64: id, Valid: true},
-		UserID:   int64(userID),
+		UserID:   effectiveUserID,
 	})
 	if err != nil {
 		return apperr.NewInternal("failed to query projects", err)
 	}
 
-	sharedOrgs, err := h.db.ListSharedProjectOrganizationsInFolder(r.Context(), sqlc.ListSharedProjectOrganizationsInFolderParams{
-		UserID:   int64(userID),
-		FolderID: sql.NullInt64{Int64: id, Valid: true},
-	})
-	if err != nil && err != sql.ErrNoRows {
-		return apperr.NewInternal("failed to query shared projects", err)
+	var sharedOrgs []sqlc.UserSharedProjectOrganization
+	if userID > 0 {
+		sharedOrgs, err = h.db.ListSharedProjectOrganizationsInFolder(r.Context(), sqlc.ListSharedProjectOrganizationsInFolderParams{
+			UserID:   int64(userID),
+			FolderID: sql.NullInt64{Int64: id, Valid: true},
+		})
+		if err != nil && err != sql.ErrNoRows {
+			return apperr.NewInternal("failed to query shared projects", err)
+		}
 	}
 
 	sharedProjects := make([]sqlc.Project, 0, len(sharedOrgs))

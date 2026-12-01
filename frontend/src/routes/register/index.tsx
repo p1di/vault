@@ -1,11 +1,19 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
-import { ApiError } from "../../api/client";
+import { ApiError, getStoredAccessToken } from "../../api/client";
 import { motion, AnimatePresence } from "motion/react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, Loader2 } from "lucide-react";
+import { toast } from "../__root";
+import {
+  getApiBaseUrl,
+  isNativeCapacitor,
+  setSavedServerUrl,
+} from "../../lib/serverUrl";
 
 export const Route = createFileRoute("/register/")({
   component: RegisterPage,
@@ -23,12 +31,16 @@ function RegisterPage() {
 
   const { register, isAuthenticated, isLoading: authLoading } = useAuth();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const isNative = isNativeCapacitor();
+  const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
 
   useEffect(() => {
-    if (!authLoading && isAuthenticated) {
+    const hasToken = !isNative || Boolean(getStoredAccessToken());
+    if (!authLoading && isAuthenticated && hasToken) {
       navigate({ to: "/" });
     }
-  }, [isAuthenticated, authLoading, navigate]);
+  }, [isAuthenticated, authLoading, isNative, navigate]);
 
   useEffect(() => {
     if (error) {
@@ -48,10 +60,6 @@ function RegisterPage() {
       setErrorHeight(0);
     }
   }, [error]);
-
-  if (authLoading || isAuthenticated) {
-    return <div className="min-h-screen bg-[#181818]" />;
-  }
 
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -94,6 +102,8 @@ function RegisterPage() {
 
     try {
       await register({ username: trimmedUsername, email: trimmedEmail, password: trimmedPassword });
+      queryClient.removeQueries({ predicate: (q) => q.state.status === "error" });
+      queryClient.invalidateQueries();
       navigate({ to: "/" });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -106,7 +116,15 @@ function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#181818] p-4">
+    <div className="min-h-screen flex items-center justify-center bg-[#181818] p-4 pt-[calc(env(safe-area-inset-top,0px)+1rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1rem)]">
+      <button
+        type="button"
+        onClick={() => navigate({ to: "/" })}
+        aria-label="Back to home"
+        className="fixed top-[calc(env(safe-area-inset-top,0px)+1rem)] left-4 z-20 inline-flex size-10 items-center justify-center rounded-2xl border border-[#353333] bg-[#201f1f] text-white/80 hover:text-white hover:bg-[#262626] transition-colors cursor-pointer"
+      >
+        <ChevronLeft className="size-4.5" />
+      </button>
       <div className="w-full max-w-[500px]">
         <motion.div
           layout
@@ -118,7 +136,7 @@ function RegisterPage() {
             filter: { duration: 0.25, ease: [0.4, 0, 0.2, 1] },
             layout: { type: "spring", stiffness: 400, damping: 25 },
           }}
-          className="border border-[#353333] rounded-[45px] px-10 py-12"
+          className="border border-[#353333] rounded-[45px] px-7 sm:px-10 py-10 sm:py-12"
           style={{
             background: "linear-gradient(0deg, #131313 0%, #161616 100%)",
             boxShadow: "0 25px 27.4px -10px rgba(0, 0, 0, 0.19)",
@@ -133,6 +151,38 @@ function RegisterPage() {
               Create your account
             </p>
           </div>
+
+          {isNative && (
+            <div className="mb-6 rounded-2xl border border-[#353333] bg-[#191919] p-3">
+              <label
+                htmlFor="register-server-url"
+                className="block text-[11px] uppercase tracking-wider text-[#919191] mb-1.5"
+                style={{ fontFamily: '"IBM Plex Mono", monospace' }}
+              >
+                Vault Server URL
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="register-server-url"
+                  type="url"
+                  value={serverUrlInput}
+                  onChange={(e) => setServerUrlInput(e.target.value)}
+                  placeholder="https://vault.dubstep.win"
+                  className="flex-1 min-w-0 rounded-xl border border-[#353333] bg-[#141414] px-3 py-1.5 text-xs text-white outline-none focus:border-white/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSavedServerUrl(serverUrlInput);
+                    toast.success("Server URL updated");
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white shrink-0 cursor-pointer"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          )}
 
           <motion.div
             ref={errorWrapperRef}
@@ -182,7 +232,7 @@ function RegisterPage() {
             <div className="space-y-2">
               <Label
                 htmlFor="username"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 username
@@ -203,7 +253,7 @@ function RegisterPage() {
                 }}
                 disabled={isLoading}
                 className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -214,7 +264,7 @@ function RegisterPage() {
             <div className="space-y-2">
               <Label
                 htmlFor="email"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 email
@@ -235,7 +285,7 @@ function RegisterPage() {
                 }}
                 disabled={isLoading}
                 className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -246,7 +296,7 @@ function RegisterPage() {
             <div className="space-y-2">
               <Label
                 htmlFor="password"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 password
@@ -266,8 +316,8 @@ function RegisterPage() {
                   }
                 }}
                 disabled={isLoading}
-                className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                className="border-[#353333]/50 text-white text-2xl tracking-widest placeholder:text-lg placeholder:tracking-normal
+                md:text-2xl placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -278,7 +328,7 @@ function RegisterPage() {
             <div className="space-y-2">
               <Label
                 htmlFor="confirmPassword"
-                className="text-[#7c7c7c] text-base font-light ml-5"
+                className="text-[#7c7c7c] text-base font-light ml-0.5"
                 style={{ fontFamily: '"IBM Plex Mono", monospace' }}
               >
                 confirm password
@@ -298,8 +348,8 @@ function RegisterPage() {
                   }
                 }}
                 disabled={isLoading}
-                className="border-[#353333]/50 text-white text-lg
-                md:text-lg placeholder:text-white/40 h-12 rounded-2xl px-5"
+                className="border-[#353333]/50 text-white text-2xl tracking-widest placeholder:text-lg placeholder:tracking-normal
+                md:text-2xl placeholder:text-white/40 h-12 rounded-2xl px-3.5 focus-visible:border-white focus-visible:ring-1 focus-visible:ring-white focus:border-white"
                 style={{
                   background:
                     "linear-gradient(0deg, #1D1D1D 0%, rgba(40, 40, 40, 0.22) 100%)",
@@ -333,10 +383,26 @@ function RegisterPage() {
                   }}
                   className="absolute inset-0 flex items-center justify-center"
                 >
-                  {isLoading ? "" : "Create account"}
+                  {isLoading ? (
+                    <span className="inline-flex items-center">
+                      <Loader2 className="size-4 animate-spin mr-2" />
+                      Creating account...
+                    </span>
+                  ) : (
+                    "Create account"
+                  )}
                 </motion.div>
               </AnimatePresence>
             </Button>
+
+            <div className="mt-6 text-center">
+              <Link
+                to="/login"
+                className="text-white/60 hover:text-white text-sm transition-colors"
+              >
+                Already have an account? <span className="text-white underline">Sign in</span>
+              </Link>
+            </div>
           </div>
         </motion.div>
       </div>

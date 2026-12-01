@@ -20,6 +20,8 @@ import { useProjects } from "@/hooks/useProjects";
 import { useQuery } from "@tanstack/react-query";
 import * as sharingApi from "@/api/sharing";
 import { useMemo } from "react";
+import { useEdgeSwipeBack } from "@/hooks/useEdgeSwipeBack";
+import { useVaultHaptics } from "@/lib/haptics";
 
 export const Route = createFileRoute("/shared-track/$trackId")({
   component: SharedTrackLayout,
@@ -27,7 +29,16 @@ export const Route = createFileRoute("/shared-track/$trackId")({
 
 function SharedTrackLayout() {
   const navigate = useNavigate();
+  const haptic = useVaultHaptics();
   const { trackId } = Route.useParams();
+
+  useEdgeSwipeBack({
+    enabled: true,
+    onBack: () => {
+      haptic.trigger("light");
+      navigate({ to: "/" });
+    },
+  });
   const { data: track } = useTrack(trackId);
 
   const { data: ownedProjects = [] } = useProjects();

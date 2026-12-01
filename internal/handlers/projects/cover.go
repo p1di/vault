@@ -84,13 +84,57 @@ func (h *ProjectsHandler) DeleteProjectCover(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *ProjectsHandler) GetProjectCover(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
-	}
-
+	userID, _ := httputil.RequireUserID(r)
 	publicID := r.PathValue("id")
 	ctx := r.Context()
+
+	project, err := h.db.GetProjectByPublicIDNoFilter(ctx, publicID)
+	if err := httputil.HandleDBError(err, "project not found", "failed to get project"); err != nil {
+		return err
+	}
+
+	hasAccess := false
+	if userID > 0 && project.UserID == int64(userID) {
+		hasAccess = true
+	} else if project.VisibilityStatus == "private" {
+		if userID > 0 {
+			projectShares, err := h.db.ListUsersProjectIsSharedWith(ctx, project.ID)
+			if err == nil {
+				for _, share := range projectShares {
+					if share.SharedTo == int64(userID) {
+						hasAccess = true
+						break
+					}
+				}
+			}
+			if !hasAccess {
+				tracks, err := h.db.ListTracksByProjectID(ctx, project.ID)
+				if err == nil {
+					for _, track := range tracks {
+						trackShares, err := h.db.ListUsersTrackIsSharedWith(ctx, track.ID)
+						if err == nil {
+							for _, share := range trackShares {
+								if share.SharedTo == int64(userID) {
+									hasAccess = true
+									break
+								}
+							}
+						}
+						if hasAccess {
+							break
+						}
+					}
+				}
+			}
+		}
+	} else {
+		// Non-private: link-accessible to anyone
+		hasAccess = true
+	}
+
+	if !hasAccess {
+		return apperr.NewForbidden("This project is private")
+	}
 
 	size := r.URL.Query().Get("size")
 
@@ -107,47 +151,6 @@ func (h *ProjectsHandler) GetProjectCover(w http.ResponseWriter, r *http.Request
 			slog.Debug("failed to stream project cover", "error", err)
 		}
 		return nil
-	}
-
-	project, err := h.db.GetProjectByPublicIDNoFilter(ctx, publicID)
-	if err := httputil.HandleDBError(err, "project not found", "failed to get project"); err != nil {
-		return err
-	}
-
-	hasAccess := false
-
-	projectShares, err := h.db.ListUsersProjectIsSharedWith(ctx, project.ID)
-	if err == nil {
-		for _, share := range projectShares {
-			if share.SharedTo == int64(userID) {
-				hasAccess = true
-				break
-			}
-		}
-	}
-
-	if !hasAccess {
-		tracks, err := h.db.ListTracksByProjectID(ctx, project.ID)
-		if err == nil {
-			for _, track := range tracks {
-				trackShares, err := h.db.ListUsersTrackIsSharedWith(ctx, track.ID)
-				if err == nil {
-					for _, share := range trackShares {
-						if share.SharedTo == int64(userID) {
-							hasAccess = true
-							break
-						}
-					}
-				}
-				if hasAccess {
-					break
-				}
-			}
-		}
-	}
-
-	if !hasAccess {
-		return apperr.NewForbidden("access denied")
 	}
 
 	if !project.CoverArtPath.Valid {

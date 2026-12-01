@@ -14,6 +14,17 @@ import {
 } from "@/api/stats";
 import { getPreferences, updatePreferences } from "@/api/preferences";
 import { useAuth } from "@/contexts/AuthContext";
+import { useVaultSettings } from "@/contexts/VaultSettingsContext";
+import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
+import { Switch } from "@/components/ui/switch";
+import {
+  LYRICS_PROVIDERS,
+  fetchLyricsWaterfall,
+  getLyricsProviderLabel,
+  type LyricsProviderId,
+} from "@/lib/lyricsEngine";
+import { updateTrack } from "@/api/tracks";
+import { trackKeys } from "@/hooks/useTracks";
 import { toast } from "@/routes/__root";
 import EditProfileModal from "@/components/modals/EditProfileModal";
 import { UserManagementModal } from "@/components/modals/UserManagementModal";
@@ -33,6 +44,29 @@ export const Route = createFileRoute("/profile/")({
 
 function ProfilePage() {
   const { user, updateUsername } = useAuth();
+  const {
+    lightweightMode,
+    setLightweightMode,
+    dataSaverMode,
+    setDataSaverMode,
+  } = useVaultSettings();
+  const { currentTrack, duration: playerDuration, updateTrackMetadata } =
+    useAudioPlayer();
+  const [lyricsProvider, setLyricsProvider] = useState<LyricsProviderId>(() => {
+    try {
+      const saved = localStorage.getItem("vault_lyrics_provider");
+      if (
+        saved &&
+        LYRICS_PROVIDERS.some((provider) => provider.id === saved)
+      ) {
+        return saved as LyricsProviderId;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return "auto";
+  });
+  const [isApplyingLyrics, setIsApplyingLyrics] = useState(false);
   const queryClient = useQueryClient();
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [globalStorageStats, setGlobalStorageStats] =
@@ -92,6 +126,56 @@ function ProfilePage() {
       setPreferences(updated);
     } catch (error) {
       console.error("Failed to update quality:", error);
+    }
+  };
+
+  const handleLyricsProviderChange = async (providerId: LyricsProviderId) => {
+    setLyricsProvider(providerId);
+    try {
+      localStorage.setItem("vault_lyrics_provider", providerId);
+    } catch {
+      // ignore storage errors
+    }
+
+    if (!currentTrack?.id) {
+      toast.success(`Lyrics provider set to ${getLyricsProviderLabel(providerId)}`);
+      return;
+    }
+
+    // Automatically fetch & apply updated lyrics to the currently playing track
+    setIsApplyingLyrics(true);
+    try {
+      const result = await fetchLyricsWaterfall({
+        title: currentTrack.title,
+        artist: currentTrack.artist || currentTrack.projectName || undefined,
+        durationSec: playerDuration > 0 ? playerDuration : undefined,
+        provider: providerId,
+      });
+
+      if (result?.lrc && result.lineCount > 0) {
+        updateTrackMetadata(currentTrack.id, { lyrics: result.lrc });
+        try {
+          await updateTrack(currentTrack.id, { lyrics: result.lrc });
+          queryClient.invalidateQueries({
+            queryKey: trackKeys.detail(currentTrack.id),
+          });
+        } catch {
+          // Even if the track is shared/read-only, live player state still updates immediately
+        }
+        toast.success(
+          `Applied lyrics via ${getLyricsProviderLabel(providerId)} to "${currentTrack.title}"`,
+        );
+      } else {
+        toast.success(
+          `Lyrics provider set to ${getLyricsProviderLabel(providerId)}`,
+        );
+      }
+    } catch {
+      toast.success(
+        `Lyrics provider set to ${getLyricsProviderLabel(providerId)}`,
+      );
+    } finally {
+      setIsApplyingLyrics(false);
     }
   };
 
@@ -373,6 +457,74 @@ function ProfilePage() {
                         ? getQualityDisplay(preferences.default_quality)
                         : "Loading..."}
                     </Button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-[#353333]">
+                    <div className="pr-4">
+                      <p className="text-white text-base">Lightweight Mode</p>
+                      <p className="text-[#7c7c7c] text-sm">
+                        Disables blur, glass refraction, shadows, and heavy animations for low-end devices
+                      </p>
+                    </div>
+                    <Switch
+                      checked={lightweightMode}
+                      onCheckedChange={(checked) => {
+                        setLightweightMode(checked);
+                        toast.success(
+                          checked
+                            ? "Lightweight mode enabled"
+                            : "Lightweight mode disabled"
+                        );
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-[#353333]">
+                    <div className="pr-4">
+                      <p className="text-white text-base">Data Saver Mode</p>
+                      <p className="text-[#7c7c7c] text-sm">
+                        Streams 64kbps audio, disables next-track preloading, and loads compact covers to use much less mobile data
+                      </p>
+                    </div>
+                    <Switch
+                      checked={dataSaverMode}
+                      onCheckedChange={(checked) => {
+                        setDataSaverMode(checked);
+                        toast.success(
+                          checked
+                            ? "Data saver enabled"
+                            : "Data saver disabled"
+                        );
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 pt-2 border-t border-[#353333]">
+                    <div className="pr-2">
+                      <p className="text-white text-base">Lyrics Provider</p>
+                      <p className="text-[#7c7c7c] text-sm">
+                        {currentTrack
+                          ? `Updates now playing ("${currentTrack.title}") and future lyrics lookups`
+                          : "Default source used when finding lyrics"}
+                      </p>
+                    </div>
+                    <select
+                      aria-label="Lyrics Provider"
+                      value={lyricsProvider}
+                      disabled={isApplyingLyrics}
+                      onChange={(e) =>
+                        void handleLyricsProviderChange(
+                          e.target.value as LyricsProviderId,
+                        )
+                      }
+                      className="bg-[#393939] rounded-[7px] px-3 py-1.5 text-white text-sm font-medium border border-[#4a4a4a] outline-none cursor-pointer disabled:opacity-60"
+                    >
+                      {LYRICS_PROVIDERS.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="hidden">

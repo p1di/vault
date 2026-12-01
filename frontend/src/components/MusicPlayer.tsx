@@ -8,13 +8,17 @@ import {
   ShuffleIcon,
   RepeatIcon,
   Repeat1Icon,
+  Maximize2Icon,
+  Mic2Icon,
 } from "lucide-react";
 import type React from "react";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { motion, useMotionValue, useSpring, useTransform } from "motion/react";
 import { Filter } from "virtual:refractionFilter?width=20&height=32&radius=10&bezelWidth=12&glassThickness=50&refractiveIndex=1.48&bezelType=convex_squircle";
 import { useAudioPlayer } from "../contexts/AudioPlayerContext";
+import { useLightweightMode } from "../contexts/VaultSettingsContext";
 import QueuePanel from "./QueuePanel";
+import FullScreenPlayer from "./FullScreenPlayer";
 import ScrollingText from "./ScrollingText";
 import {
   AnimatedSkipBackIcon,
@@ -22,8 +26,9 @@ import {
   type AnimatedIconHandle,
 } from "./AnimatedSkipIcons";
 import { useProjectCoverImage } from "../hooks/useProjectCoverImage";
+import { resolveOfflineCoverSrc } from "../lib/offlineStorage";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useWebHaptics } from "web-haptics/react";
+import { useVaultHaptics } from "../lib/haptics";
 
 interface MusicPlayerProps {
   hideControls?: boolean;
@@ -34,7 +39,8 @@ export default function MusicPlayer({
 }: MusicPlayerProps) {
   const navigate = useNavigate();
   const routerState = useRouterState();
-  const haptic = useWebHaptics();
+  const haptic = useVaultHaptics();
+  const lightweightMode = useLightweightMode();
   const {
     currentTrack,
     audioUrl,
@@ -56,6 +62,7 @@ export default function MusicPlayer({
     audioPlayerRef,
     getPreloadedAudio,
     clearPreloadedAudio,
+    playbackRate,
   } = useAudioPlayer();
 
   const projectForCover =
@@ -69,8 +76,30 @@ export default function MusicPlayer({
     projectForCover,
     "small",
   );
+  const [offlineCoverUrl, setOfflineCoverUrl] = useState<string | null>(null);
 
-  const coverUrl = retainedCoverUrl || currentTrack?.coverUrl;
+  useEffect(() => {
+    let active = true;
+    if (!currentTrack?.projectId) {
+      setOfflineCoverUrl(null);
+      return;
+    }
+    resolveOfflineCoverSrc(currentTrack.projectId).then((src) => {
+      if (active) setOfflineCoverUrl(src);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentTrack?.projectId]);
+
+  const persistedCoverSrc =
+    currentTrack?.coverUrl && !currentTrack.coverUrl.startsWith("blob:")
+      ? currentTrack.coverUrl
+      : currentTrack?.projectCoverUrl
+        ? `${currentTrack.projectCoverUrl}${currentTrack.projectCoverUrl.includes("?") ? "&" : "?"}size=small`
+        : undefined;
+
+  const coverUrl = retainedCoverUrl || offlineCoverUrl || persistedCoverSrc;
 
   const INITIAL_VOLUME = 100;
   const VOLUME_STORAGE_KEY = "vault-volume";
@@ -85,6 +114,8 @@ export default function MusicPlayer({
   const [isMobileScreen, setIsMobileScreen] = useState(false);
   const [isCurrentTimeHovered, setIsCurrentTimeHovered] = useState(false);
   const [isDurationHovered, setIsDurationHovered] = useState(false);
+  const [isFullScreenOpen, setIsFullScreenOpen] = useState(false);
+  const [fullScreenStartWithLyrics, setFullScreenStartWithLyrics] = useState(false);
 
   const [volumePercentage, setVolumePercentage] = useState(() => {
     try {
@@ -105,8 +136,10 @@ export default function MusicPlayer({
   const [duration, setDuration] = useState(0);
   const [previewProgress, setPreviewProgress] = useState(0);
   const waveformRef = useRef<HTMLDivElement | null>(null);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const lastStateSyncTimeRef = useRef<number>(0);
   const pendingSeekPositionRef = useRef<number | null>(null);
   const skipBackRef = useRef<AnimatedIconHandle>(null);
   const skipForwardRef = useRef<AnimatedIconHandle>(null);
@@ -189,6 +222,7 @@ export default function MusicPlayer({
       playFromQueue();
     }
   }, [isPlaying, pause, resume, currentTrack, queue.length, playFromQueue]);
+
 
   const handleTrackTitleClick = useCallback(() => {
     if (!currentTrack?.id) return;
@@ -344,30 +378,85 @@ export default function MusicPlayer({
     }
   }, [currentTrack, queue]);
 
+  const handleSkipSeconds = useCallback(
+    (seconds: number) => {
+      if (!audioRef.current) return;
+      const newTime = Math.max(
+        0,
+        Math.min(audioRef.current.currentTime + seconds, duration),
+      );
+      audioRef.current.currentTime = newTime;
+    },
+    [duration],
+  );
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || event.repeat) {
+      if (isFullScreenOpen) {
+        return; // Handled exclusively by FullScreenPlayer
+      }
+
+      // Do not hijack spacebar or shortcuts when lyrics modal or SubStamper is open
+      if (
+        document.querySelector("[data-substamper-active]") ||
+        document.querySelector("[data-lyrics-modal-active]")
+      ) {
         return;
       }
+
       const target = event.target as HTMLElement | null;
       if (target) {
         const tagName = target.tagName;
         const isEditable =
           target.getAttribute("contenteditable") === "true" ||
           tagName === "INPUT" ||
-          tagName === "TEXTAREA" ||
-          tagName === "BUTTON";
+          tagName === "TEXTAREA";
         if (isEditable) {
           return;
         }
       }
-      event.preventDefault();
-      handlePlayPause();
+
+      // Space: Toggle Play/Pause
+      if (event.code === "Space" && !event.repeat) {
+        if (target && target.tagName === "BUTTON") {
+          return;
+        }
+        event.preventDefault();
+        handlePlayPause();
+        return;
+      }
+
+      // 'f' or 'F': Open FullScreen
+      if ((event.key === "f" || event.key === "F") && !event.repeat) {
+        if (currentTrack || queue.length > 0) {
+          event.preventDefault();
+          setIsFullScreenOpen(true);
+          return;
+        }
+      }
+
+      // ArrowLeft: Skip backward 10 seconds
+      if (event.key === "ArrowLeft") {
+        if (currentTrack || audioRef.current?.src) {
+          event.preventDefault();
+          handleSkipSeconds(-10);
+          return;
+        }
+      }
+
+      // ArrowRight: Skip forward 10 seconds
+      if (event.key === "ArrowRight") {
+        if (currentTrack || audioRef.current?.src) {
+          event.preventDefault();
+          handleSkipSeconds(10);
+          return;
+        }
+      }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handlePlayPause]);
+  }, [handlePlayPause, handleSkipSeconds, isFullScreenOpen, currentTrack, queue.length]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -393,6 +482,10 @@ export default function MusicPlayer({
         const clampedTime = Math.min(actualTime, audioDuration);
         setCurrentTime(clampedTime);
 
+        if (playheadRef.current && audioDuration > 0 && pendingSeekPositionRef.current === null) {
+          playheadRef.current.style.left = `${(clampedTime / audioDuration) * 100}%`;
+        }
+
         if (pendingSeekPositionRef.current === null && !isDragging) {
           setPreviewProgress(clampedTime);
         }
@@ -404,6 +497,7 @@ export default function MusicPlayer({
     audio.addEventListener("ended", handleEnded);
     audio.addEventListener("loadedmetadata", handleLoadedMetadata);
     audio.addEventListener("timeupdate", handleTimeUpdate);
+    audio.addEventListener("seeked", handleTimeUpdate);
 
     return () => {
       audio.removeEventListener("play", handlePlay);
@@ -411,30 +505,51 @@ export default function MusicPlayer({
       audio.removeEventListener("ended", handleEnded);
       audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
       audio.removeEventListener("timeupdate", handleTimeUpdate);
+      audio.removeEventListener("seeked", handleTimeUpdate);
     };
   }, [onPlayingChange, onEnded, onDurationChange, isDragging]);
 
   useEffect(() => {
-    const updateTime = () => {
-      if (!audioRef.current) {
-        rafIdRef.current = requestAnimationFrame(updateTime);
-        return;
-      }
+    if (!isPlaying && !isDragging && pendingSeekPositionRef.current === null) {
+      return;
+    }
 
+    const updateTime = (now: number) => {
       const a = audioRef.current;
-      const audioDuration =
-        !Number.isNaN(a.duration) && a.duration > 0 ? a.duration : 0;
+      if (a) {
+        const audioDuration =
+          !Number.isNaN(a.duration) && a.duration > 0 ? a.duration : 0;
 
-      if (pendingSeekPositionRef.current !== null) {
-        const preview = Math.min(pendingSeekPositionRef.current, audioDuration);
-        setPreviewProgress(preview);
-      } else if (!isDragging) {
-        const actualTime = !Number.isNaN(a.currentTime) ? a.currentTime : 0;
-        const clampedTime = Math.min(actualTime, audioDuration);
-        setPreviewProgress(clampedTime);
+        const nextTime =
+          pendingSeekPositionRef.current !== null
+            ? Math.min(pendingSeekPositionRef.current, audioDuration)
+            : !isDragging
+              ? Math.min(
+                  !Number.isNaN(a.currentTime) ? a.currentTime : 0,
+                  audioDuration,
+                )
+              : null;
+
+        if (nextTime !== null) {
+          if (playheadRef.current && audioDuration > 0) {
+            playheadRef.current.style.left = `${(nextTime / audioDuration) * 100}%`;
+          }
+          if (
+            isDragging ||
+            pendingSeekPositionRef.current !== null ||
+            now - lastStateSyncTimeRef.current >= 100
+          ) {
+            lastStateSyncTimeRef.current = now;
+            setPreviewProgress(nextTime);
+          }
+        }
       }
 
-      rafIdRef.current = requestAnimationFrame(updateTime);
+      if (isPlaying || isDragging || pendingSeekPositionRef.current !== null) {
+        rafIdRef.current = requestAnimationFrame(updateTime);
+      } else {
+        rafIdRef.current = null;
+      }
     };
 
     rafIdRef.current = requestAnimationFrame(updateTime);
@@ -445,7 +560,7 @@ export default function MusicPlayer({
         rafIdRef.current = null;
       }
     };
-  }, [isDragging]);
+  }, [isPlaying, isDragging]);
 
   useEffect(() => {
     onProgressUpdate(previewProgress);
@@ -468,6 +583,7 @@ export default function MusicPlayer({
 
       audio.src = audioUrl;
       audio.volume = volumePercentage / 100;
+      audio.playbackRate = playbackRate || 1.0;
       audio.load();
 
       if (isPlaying) {
@@ -506,7 +622,9 @@ export default function MusicPlayer({
     if (isPlaying) {
       if (audio.paused && audio.src) {
         audio.play().catch((error) => {
-          console.error("Failed to resume:", error);
+          if (error.name !== "AbortError") {
+            console.error("Failed to resume:", error);
+          }
         });
       }
     } else {
@@ -515,6 +633,12 @@ export default function MusicPlayer({
       }
     }
   }, [isPlaying]);
+
+  useEffect(() => {
+    if (audioRef.current && audioRef.current.playbackRate !== (playbackRate || 1.0)) {
+      audioRef.current.playbackRate = playbackRate || 1.0;
+    }
+  }, [playbackRate]);
 
   useEffect(() => {
     audioPlayerRef.current = { audio: audioRef };
@@ -573,6 +697,10 @@ export default function MusicPlayer({
       const seekTime = (clickPercentage / 100) * duration;
 
       pendingSeekPositionRef.current = seekTime;
+      if (playheadRef.current) {
+        playheadRef.current.style.left = `${clickPercentage}%`;
+      }
+      setPreviewProgress(seekTime);
     },
     [duration],
   );
@@ -597,7 +725,7 @@ export default function MusicPlayer({
     if (!duration) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
-      const delta = event.key === "ArrowLeft" ? -5 : 5;
+      const delta = event.key === "ArrowLeft" ? -10 : 10;
       const newTime = Math.max(0, Math.min(previewProgress + delta, duration));
       if (audioRef.current) {
         audioRef.current.currentTime = newTime;
@@ -606,17 +734,6 @@ export default function MusicPlayer({
     }
   };
 
-  const handleSkipSeconds = useCallback(
-    (seconds: number) => {
-      if (!audioRef.current) return;
-      const newTime = Math.max(
-        0,
-        Math.min(audioRef.current.currentTime + seconds, duration),
-      );
-      audioRef.current.currentTime = newTime;
-    },
-    [duration],
-  );
 
   const updateVolumeSeekFromThumbPosition = useCallback(() => {
     if (!volumeSliderTrackRef.current || !volumeSliderThumbRef.current) return;
@@ -837,12 +954,11 @@ export default function MusicPlayer({
         // and play() interruption errors on some platforms.
         loop={loopMode === "track"}
         preload="auto"
-        crossOrigin="anonymous"
       />
 
       {!hideControls && (
         <div
-          className={`fixed bottom-3 sm:bottom-6 left-1/2 -translate-x-1/2 z-110 w-[calc(100%-1rem)] sm:w-[calc(100%-3rem)] max-w-[800px] transition-opacity duration-300 ${
+          className={`fixed bottom-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] sm:bottom-6 left-1/2 -translate-x-1/2 z-110 w-[calc(100%-1rem)] sm:w-[calc(100%-3rem)] max-w-[800px] transition-opacity duration-300 ${
             showPlayer ? "opacity-100" : "opacity-0"
           }`}
         >
@@ -895,13 +1011,13 @@ export default function MusicPlayer({
                         fill={isPassed ? "#FFFFFF" : "#3F3F46"}
                         style={{
                           transition: `y 400ms cubic-bezier(0.4, 0, 0.2, 1) ${delay}ms, height 400ms cubic-bezier(0.4, 0, 0.2, 1) ${delay}ms`,
-                          willChange: "y, height",
                         }}
                       />
                     );
                   })}
                 </svg>
                 <div
+                  ref={playheadRef}
                   className="absolute top-0 bottom-0 rounded-full pointer-events-none -translate-x-1/2"
                   style={{
                     left: `${progressForBars}%`,
@@ -921,7 +1037,10 @@ export default function MusicPlayer({
             }}
           >
             <div className="flex items-center gap-2 sm:gap-3 min-w-0 z-10 ml-1.5 sm:ml-2">
-              <div className="size-9 sm:size-10 bg-[#333333] border border-[rgba(53,51,51,0.2)] rounded-tl-[9px] rounded-tr-[9px] rounded-br-[9px] rounded-bl-[13px] shrink-0 overflow-hidden">
+              <div
+                className="size-9 sm:size-10 bg-[#333333] border border-[rgba(53,51,51,0.2)] rounded-tl-[9px] rounded-tr-[9px] rounded-br-[9px] rounded-bl-[13px] shrink-0 overflow-hidden cursor-pointer"
+                onClick={() => currentTrack && setIsFullScreenOpen(true)}
+              >
                 {currentTrack && coverUrl && (
                   <img
                     src={coverUrl}
@@ -952,15 +1071,28 @@ export default function MusicPlayer({
                   className="text-white font-medium text-sm sm:text-base leading-tight hover:opacity-80 transition-opacity"
                   gradientColor="#1D1D1D"
                 />
-                <ScrollingText
-                  text={playerArtist}
-                  className="text-[#858585] text-xs sm:text-sm leading-tight hover:opacity-80 transition-opacity"
-                  gradientColor="#1D1D1D"
-                />
+                <span
+                  onClick={(e) => {
+                    if (playerArtist && playerArtist !== "Unknown Artist") {
+                      e.stopPropagation();
+                      navigate({
+                        to: "/artist/$artistName",
+                        params: { artistName: playerArtist },
+                      });
+                    }
+                  }}
+                  className="block hover:underline"
+                >
+                  <ScrollingText
+                    text={playerArtist}
+                    className="text-[#858585] text-xs sm:text-sm leading-tight hover:text-white transition-colors"
+                    gradientColor="#1D1D1D"
+                  />
+                </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-4 sm:gap-6 justify-self-center z-20">
+            <div className="flex items-center gap-3.5 sm:gap-6 justify-self-center z-20">
               <div
                 className="hidden sm:flex items-center relative w-10"
                 onMouseEnter={() => setIsCurrentTimeHovered(true)}
@@ -1003,7 +1135,7 @@ export default function MusicPlayer({
 
               <button
                 type="button"
-                className="text-white hover:text-gray-300 transition-colors cursor-pointer"
+                className="text-white hover:text-gray-300 transition-[transform,color] duration-100 active:scale-90 cursor-pointer"
                 aria-label="Previous track"
                 onClick={(e) => {
                   previousTrack();
@@ -1026,20 +1158,20 @@ export default function MusicPlayer({
                   haptic.trigger("medium");
                   blurOnClick(e);
                 }}
-                className="text-white hover:text-gray-300 transition-colors cursor-pointer"
+                className="text-white hover:text-gray-300 transition-[transform,color] duration-100 active:scale-90 cursor-pointer"
                 aria-label={isPlaying ? "Pause" : "Play"}
                 onKeyDown={preventSpacebarDefault}
               >
                 {isPlaying ? (
-                  <PauseIcon className="size-5.5 sm:size-5 fill-current" />
+                  <PauseIcon className="size-5.5 sm:size-5 fill-current animate-vault-pop" />
                 ) : (
-                  <PlayIcon className="size-5.5 sm:size-5 fill-current" />
+                  <PlayIcon className="size-5.5 sm:size-5 fill-current animate-vault-pop" />
                 )}
               </button>
 
               <button
                 type="button"
-                className="text-white hover:text-gray-300 transition-colors cursor-pointer"
+                className="text-white hover:text-gray-300 transition-[transform,color] duration-100 active:scale-90 cursor-pointer"
                 aria-label="Next track"
                 onClick={(e) => {
                   nextTrack();
@@ -1096,10 +1228,10 @@ export default function MusicPlayer({
               </div>
             </div>
 
-            <div className="flex items-center gap-5 sm:gap-6 justify-self-end z-10 pr-3 sm:pr-4">
+            <div className="flex items-center gap-3.5 sm:gap-6 justify-self-end z-10 pr-3 sm:pr-4">
               <button
                 type="button"
-                className={`transition-colors ${loopMode !== "off" ? "text-amber-400" : "text-white hover:text-gray-300"}`}
+                className={`hidden sm:inline-flex transition-colors ${loopMode !== "off" ? "text-amber-400" : "text-white hover:text-gray-300"}`}
                 aria-label={
                   loopMode === "off"
                     ? "Loop off"
@@ -1124,7 +1256,7 @@ export default function MusicPlayer({
 
               <button
                 type="button"
-                className={`transition-colors ${isShuffled ? "text-amber-400" : "text-white hover:text-gray-300"}`}
+                className={`hidden sm:inline-flex transition-colors ${isShuffled ? "text-amber-400" : "text-white hover:text-gray-300"}`}
                 aria-label="Shuffle"
                 aria-pressed={isShuffled}
                 onClick={(e) => {
@@ -1139,7 +1271,7 @@ export default function MusicPlayer({
 
               <button
                 type="button"
-                className={`order-2 sm:order-none transition-colors relative ${isQueueOpen ? "text-amber-400" : "text-white hover:text-gray-300"}`}
+                className={`order-2 sm:order-none transition-[transform,color] duration-100 active:scale-90 cursor-pointer relative ${isQueueOpen ? "text-amber-400" : "text-white hover:text-gray-300"}`}
                 aria-label="Queue"
                 onClick={(e) => {
                   setIsQueueOpen(!isQueueOpen);
@@ -1154,6 +1286,42 @@ export default function MusicPlayer({
                     {queue.length}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                className={`order-2 sm:order-none transition-[transform,color] duration-100 active:scale-90 cursor-pointer ${
+                  currentTrack?.lyrics
+                    ? "text-white hover:text-gray-300"
+                    : "text-white/40 hover:text-white/70"
+                }`}
+                aria-label="View Lyrics"
+                title={currentTrack?.lyrics ? "View Synchronized Lyrics" : "Lyrics"}
+                onClick={(e) => {
+                  setFullScreenStartWithLyrics(true);
+                  setIsFullScreenOpen(true);
+                  haptic.trigger("selection");
+                  blurOnClick(e);
+                }}
+                onKeyDown={preventSpacebarDefault}
+              >
+                <Mic2Icon className="size-5.5 sm:size-5" />
+              </button>
+
+              <button
+                type="button"
+                className="order-3 sm:order-none transition-[transform,color] duration-100 active:scale-90 cursor-pointer text-white hover:text-gray-300"
+                aria-label="Full screen player & lyrics"
+                title="Full screen & lyrics"
+                onClick={(e) => {
+                  setFullScreenStartWithLyrics(false);
+                  setIsFullScreenOpen(true);
+                  haptic.trigger("selection");
+                  blurOnClick(e);
+                }}
+                onKeyDown={preventSpacebarDefault}
+              >
+                <Maximize2Icon className="size-5.5 sm:size-5" />
               </button>
 
               <div
@@ -1174,13 +1342,15 @@ export default function MusicPlayer({
                   }`}
                 >
                   <div className="bg-[#282828] border border-[#353333] rounded-[18px] px-3 py-3 shadow-lg flex flex-col items-center gap-2">
-                    <Filter
-                      id="volume-filter"
-                      blur={volumeBlur}
-                      scaleRatio={volumeScaleRatio}
-                      specularOpacity={volumeSpecularOpacity}
-                      specularSaturation={volumeSpecularSaturation}
-                    />
+                    {!lightweightMode && (
+                      <Filter
+                        id="volume-filter"
+                        blur={volumeBlur}
+                        scaleRatio={volumeScaleRatio}
+                        specularOpacity={volumeSpecularOpacity}
+                        specularSaturation={volumeSpecularSaturation}
+                      />
+                    )}
 
                     <motion.div
                       style={{
@@ -1257,7 +1427,9 @@ export default function MusicPlayer({
                           left: 0,
                           y: volumeThumbY,
                           borderRadius: 16,
-                          backdropFilter: "url(#volume-filter)",
+                          backdropFilter: lightweightMode
+                            ? undefined
+                            : "url(#volume-filter)",
                           scale: volumeScaleSpring,
                           cursor: "pointer",
                           backgroundColor: volumeBackgroundColor,
@@ -1320,8 +1492,15 @@ export default function MusicPlayer({
             isOpen={isQueueOpen}
             onClose={() => setIsQueueOpen(false)}
           />
+
         </div>
       )}
+
+      <FullScreenPlayer
+        isOpen={isFullScreenOpen}
+        onClose={() => setIsFullScreenOpen(false)}
+        initialShowLyrics={fullScreenStartWithLyrics}
+      />
     </>
   );
 }

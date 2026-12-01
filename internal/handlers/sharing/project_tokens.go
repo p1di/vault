@@ -345,6 +345,7 @@ func (h *SharingHandler) validateProjectShare(w http.ResponseWriter, r *http.Req
 		UserID:         project.UserID,
 		AuthorOverride: &author,
 		CoverURL:       coverURL,
+		ReleaseDate:    httputil.NullStringToPtr(project.ReleaseDate),
 		CreatedAt:      project.CreatedAt.Time,
 		UpdatedAt:      project.UpdatedAt.Time,
 	}
@@ -364,14 +365,14 @@ func (h *SharingHandler) validateProjectShare(w http.ResponseWriter, r *http.Req
 			"active_version_duration_seconds": nil,
 			"waveform":                        nil,
 			"lossy_transcoding_status":        nil,
-			"artist":                          nil,
+			"artist":                          author,
 			"album":                           nil,
 			"key":                             nil,
 			"bpm":                             nil,
 			"created_at":                      nil,
 			"updated_at":                      nil,
 		}
-		if t.Artist.Valid {
+		if t.Artist.Valid && t.Artist.String != "" {
 			tracks[i]["artist"] = t.Artist.String
 		}
 		if t.Album.Valid {

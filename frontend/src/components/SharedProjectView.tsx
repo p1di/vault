@@ -3,14 +3,18 @@ import { DotIcon, Play, Pause, MoreHorizontal, Download } from "lucide-react";
 import AlbumCover from "@/components/AlbumCover";
 import TrackListItem from "@/components/TrackListItem";
 import TrackDetailsModal from "@/components/modals/TrackDetailsModal";
-import MusicPlayer from "@/components/MusicPlayer";
 import { motion, useMotionValue, useSpring, useTransform } from "motion/react";
 import { Filter } from "virtual:refractionFilter?width=48&height=48&radius=16&bezelWidth=12&glassThickness=40&refractiveIndex=1.45&bezelType=convex_squircle";
 import { formatTrackDuration, formatDurationLong } from "@/lib/duration";
+import { formatReleaseDate } from "@/lib/releaseDate";
+import { formatArtists, parseArtists } from "@/lib/artists";
 import type { Track } from "@/types/api";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
 import { env } from "@/env";
+import { getApiBaseUrl } from "@/lib/serverUrl";
+import { saveBlobToDevice } from "@/lib/localDownload";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -58,6 +62,7 @@ export default function SharedProjectView({
   const [showTracksPanel, setShowTracksPanel] = useState(false);
   const [showCoverPanel, setShowCoverPanel] = useState(false);
   const [coverColorsReady, setCoverColorsReady] = useState(false);
+  const lightweightMode = useLightweightMode();
 
   const { isAuthenticated } = useAuth();
 
@@ -70,7 +75,6 @@ export default function SharedProjectView({
 
   const isPlaying = audioPlayerContext.isPlaying;
   const currentTrack = audioPlayerContext.currentTrack;
-  const previewProgress = audioPlayerContext.previewProgress;
 
   const playButtonPointerDown = useMotionValue(0);
   const playButtonIsUp = useTransform(
@@ -256,7 +260,7 @@ export default function SharedProjectView({
 
     try {
       const toastId = toast.loading("Preparing download...");
-      const downloadUrl = `/api/share/${shareToken}/download`;
+      const downloadUrl = `${getApiBaseUrl()}/api/share/${shareToken}/download`;
 
       const response = await fetch(downloadUrl);
 
@@ -265,17 +269,12 @@ export default function SharedProjectView({
       }
 
       const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${project.name}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      const result = await saveBlobToDevice(blob, `${project.name}.zip`);
 
       toast.dismiss(toastId);
-      toast.success("Download started");
+      toast.success(
+        result?.savedPath ? `Saved to ${result.savedPath}` : "Download started",
+      );
     } catch (error) {
       toast.dismiss();
       toast.error("Failed to download project");
@@ -344,7 +343,6 @@ export default function SharedProjectView({
                     ? tracks.some((t) => t.public_id === currentTrack.id)
                     : false
                 }
-                playbackProgress={previewProgress}
               />
             </div>
           </motion.div>
@@ -363,13 +361,15 @@ export default function SharedProjectView({
                   {project.name}
                 </h1>
                 <div className="flex items-center gap-2 shrink-0">
-                  <Filter
-                    id="project-play-button-filter"
-                    blur={playButtonBlur}
-                    scaleRatio={playButtonScaleRatio}
-                    specularOpacity={playButtonSpecularOpacity}
-                    specularSaturation={playButtonSpecularSaturation}
-                  />
+                  {!lightweightMode && (
+                    <Filter
+                      id="project-play-button-filter"
+                      blur={playButtonBlur}
+                      scaleRatio={playButtonScaleRatio}
+                      specularOpacity={playButtonSpecularOpacity}
+                      specularSaturation={playButtonSpecularSaturation}
+                    />
+                  )}
 
                   <motion.button
                     type="button"
@@ -402,8 +402,19 @@ export default function SharedProjectView({
                   </motion.button>
                 </div>
               </div>
-              <div className="flex items-center text-muted-foreground text-md gap-0 relative z-10">
-                <span>{project.author_override || "Unknown artist"}</span>
+              <div className="flex flex-wrap items-center text-muted-foreground text-md gap-y-1 gap-0 relative z-10">
+                <span>
+                  {project.author_override
+                    ? formatArtists(parseArtists(project.author_override)) ||
+                      project.author_override
+                    : "Unknown artist"}
+                </span>
+                {project.release_date && (
+                  <>
+                    <DotIcon className="w-4 shrink-0" />
+                    <span>{formatReleaseDate(project.release_date)}</span>
+                  </>
+                )}
                 <DotIcon className="w-4 shrink-0" />
                 <span>{tracks.length} tracks</span>
                 <DotIcon className="w-4 shrink-0" />
@@ -427,6 +438,8 @@ export default function SharedProjectView({
                         index={index}
                         trackNumber={index + 1}
                         title={String(track.title)}
+                        artist={track.artist}
+                        projectArtist={project.author_override}
                         dateAdded={String(formatDate(track.created_at))}
                         duration={formatTrackDuration(
                           track.active_version_duration_seconds,
@@ -482,8 +495,6 @@ export default function SharedProjectView({
           allowDownloads={allowDownloads}
         />
       )}
-
-      <MusicPlayer />
     </div>
   );
 }

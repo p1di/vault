@@ -10,6 +10,7 @@ type Storage interface {
 	DeleteTrack(ctx context.Context, input DeleteTrackInput) error
 	DeleteVersion(ctx context.Context, input DeleteVersionInput) error
 	DeleteProject(ctx context.Context, input DeleteProjectInput) error
+	RenameProject(ctx context.Context, oldPublicID, newPublicID string) error
 
 	SaveProjectCover(ctx context.Context, input SaveProjectCoverInput) (*SaveProjectCoverResult, error)
 	SaveProcessedCover(ctx context.Context, input SaveProcessedCoverInput) (*SaveProcessedCoverResult, error)

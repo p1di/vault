@@ -20,10 +20,7 @@ func NewMediaHandler(config auth.Config) *MediaHandler {
 }
 
 func (h *MediaHandler) StreamURL(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("unauthorized")
-	}
+	userID, _ := httputil.RequireUserID(r)
 
 	trackID := r.PathValue("id")
 	if trackID == "" {
@@ -52,10 +49,7 @@ func (h *MediaHandler) StreamURL(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *MediaHandler) ProjectCoverURL(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("unauthorized")
-	}
+	userID, _ := httputil.RequireUserID(r)
 
 	projectID := r.PathValue("id")
 	if projectID == "" {

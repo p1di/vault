@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -132,6 +133,15 @@ func (db *DB) ForceCheckpoint() error {
 
 func (db *DB) GetPath() string {
 	return filepath.Join(db.config.DataDir, db.config.DBFile)
+}
+
+func (db *DB) GetDefaultUserID(ctx context.Context) int64 {
+	var id int64
+	err := db.QueryRowContext(ctx, "SELECT id FROM users ORDER BY is_owner DESC, id ASC LIMIT 1").Scan(&id)
+	if err != nil {
+		return 1
+	}
+	return id
 }
 
 func (db *DB) Reconnect() error {

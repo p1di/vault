@@ -1,16 +1,39 @@
-import { get, post, put, del } from './client'
+import {
+  get,
+  post,
+  put,
+  del,
+  getStoredRefreshToken,
+  setStoredAuthTokens,
+  clearStoredAuthTokens,
+} from './client'
 import type { User, LoginRequest, RegisterRequest, AuthResponse } from '../types/api'
 
 export async function register(data: RegisterRequest): Promise<AuthResponse> {
-  return post<AuthResponse>('/api/auth/register', data, { requiresAuth: false })
+  const response = await post<AuthResponse>('/api/auth/register', data, { requiresAuth: false })
+  setStoredAuthTokens(response.access_token, response.refresh_token)
+  return response
 }
 
 export async function login(credentials: LoginRequest): Promise<AuthResponse> {
-	return post<AuthResponse>('/api/auth/login', credentials, { requiresAuth: false })
+	const response = await post<AuthResponse>('/api/auth/login', credentials, { requiresAuth: false })
+	setStoredAuthTokens(response.access_token, response.refresh_token)
+	return response
 }
 
 export async function refresh(): Promise<AuthResponse> {
-	return post<AuthResponse>('/api/auth/refresh', {}, { requiresAuth: false })
+	const storedRefresh = getStoredRefreshToken()
+	const response = await post<AuthResponse>(
+		'/api/auth/refresh',
+		storedRefresh ? { refresh_token: storedRefresh } : {},
+		{
+			requiresAuth: false,
+			timeoutMs: 5000,
+			headers: storedRefresh ? { 'X-Refresh-Token': storedRefresh } : undefined,
+		},
+	)
+	setStoredAuthTokens(response.access_token, response.refresh_token)
+	return response
 }
 
 export async function getMe(): Promise<User> {
@@ -32,5 +55,9 @@ export async function deleteAccount(password: string): Promise<void> {
 }
 
 export async function logout(): Promise<{ status: string }> {
-	return post<{ status: string }>('/api/auth/logout', {})
+	try {
+		return await post<{ status: string }>('/api/auth/logout', {})
+	} finally {
+		clearStoredAuthTokens()
+	}
 }

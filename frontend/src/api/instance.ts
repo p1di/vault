@@ -1,4 +1,6 @@
-import { get, post, getCSRFToken } from './client'
+import { get, post, getCSRFToken, getStoredAccessToken } from './client'
+import { getApiBaseUrl } from '../lib/serverUrl'
+import { saveBlobToDevice } from '../lib/localDownload'
 
 export async function getExportSize(): Promise<number> {
   const res = await get<{ size_bytes: number }>('/api/admin/instance/export/size')
@@ -12,9 +14,11 @@ export interface ExportResult {
 
 export async function exportInstance(): Promise<ExportResult> {
 	try {
-		const response = await fetch('/api/admin/instance/export', {
+		const token = getStoredAccessToken()
+		const response = await fetch(`${getApiBaseUrl()}/api/admin/instance/export`, {
 			method: 'GET',
 			credentials: 'include',
+			headers: token ? { Authorization: `Bearer ${token}` } : undefined,
 		})
 
     if (!response.ok) {
@@ -31,14 +35,7 @@ export async function exportInstance(): Promise<ExportResult> {
     }
 
     const blob = await response.blob()
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    window.URL.revokeObjectURL(url)
+    await saveBlobToDevice(blob, filename)
 
     return { filename, sizeBytes: blob.size }
   } catch (error) {
@@ -51,10 +48,16 @@ export async function importInstance(file: File): Promise<void> {
 	const formData = new FormData()
 	formData.append('backup', file)
 
-	const response = await fetch('/api/admin/instance/import', {
+	const headers: Record<string, string> = {}
+	const csrfToken = getCSRFToken()
+	if (csrfToken) headers['X-CSRF-Token'] = csrfToken
+	const token = getStoredAccessToken()
+	if (token) headers.Authorization = `Bearer ${token}`
+
+	const response = await fetch(`${getApiBaseUrl()}/api/admin/instance/import`, {
 		method: 'POST',
 		credentials: 'include',
-		headers: getCSRFToken() ? { 'X-CSRF-Token': getCSRFToken() as string } : {},
+		headers,
 		body: formData,
 	})
 

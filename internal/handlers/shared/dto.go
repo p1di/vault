@@ -25,6 +25,8 @@ type ProjectResponse struct {
 	OwnerUsername    string          `json:"owner_username"`
 	IsShared         bool            `json:"is_shared"`
 	CustomOrder      *int64          `json:"custom_order,omitempty"`
+	StreamingLinks   *string         `json:"streaming_links,omitempty"`
+	ReleaseDate      *string         `json:"release_date,omitempty"`
 	CreatedAt        string          `json:"created_at"`
 	UpdatedAt        string          `json:"updated_at"`
 }
@@ -43,6 +45,7 @@ type SharedTrackResponse struct {
 	CanDownload      bool    `json:"can_download"`
 	FolderID         *int64  `json:"folder_id,omitempty"`
 	CustomOrder      *int64  `json:"custom_order,omitempty"`
+	Lyrics           *string `json:"lyrics,omitempty"`
 }
 
 // TrackResponse is a JSON-friendly representation of a track
@@ -67,6 +70,7 @@ type TrackResponse struct {
 	UpdatedAt                    string   `json:"updated_at"`
 	Waveform                     *string  `json:"waveform,omitempty"`
 	LossyTranscodingStatus       *string  `json:"lossy_transcoding_status,omitempty"`
+	Lyrics                       *string  `json:"lyrics,omitempty"`
 }
 
 // TrackListResponse is for list endpoints that include additional fields
@@ -89,4 +93,5 @@ type UpdateTrackRequest struct {
 	BPM             *int    `json:"bpm,omitempty"`
 	Notes           *string `json:"notes,omitempty"`
 	NotesAuthorName *string `json:"notes_author_name,omitempty"`
+	Lyrics          *string `json:"lyrics,omitempty"`
 }

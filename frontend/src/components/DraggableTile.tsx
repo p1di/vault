@@ -2,10 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type React from "react";
 import { motion, useDragControls, useMotionValue, animate } from "motion/react";
 import { cn } from "@/lib/utils";
+import { useVaultHaptics } from "@/lib/haptics";
+import { ensureBodyInteractive } from "@/lib/scrollLock";
+
+const TOUCH_DRAG_HOLD_MS = 480;
 
 interface DraggableTileProps {
   id: string;
   layoutId?: string;
+  className?: string;
+  touchDragEnabled?: boolean;
   registerRef: (id: string) => (el: HTMLDivElement | null) => void;
   isDragging: boolean;
   isBeingDropped: boolean;
@@ -22,6 +28,7 @@ interface DraggableTileProps {
       onPointerDown: (event: React.PointerEvent) => void;
       onPointerUp?: (event: React.PointerEvent) => void;
       onPointerMove?: (event: React.PointerEvent) => void;
+      onPointerCancel?: (event: React.PointerEvent) => void;
     } & React.HTMLAttributes<HTMLDivElement>,
     isDragging: boolean,
   ) => React.ReactNode;
@@ -30,6 +37,8 @@ interface DraggableTileProps {
 export default function DraggableTile({
   id,
   layoutId,
+  className,
+  touchDragEnabled = false,
   registerRef,
   isDragging,
   isBeingDropped,
@@ -41,6 +50,7 @@ export default function DraggableTile({
   children,
 }: DraggableTileProps) {
   const dragControls = useDragControls();
+  const haptic = useVaultHaptics();
   const x = useMotionValue(0);
   const y = useMotionValue(0);
   const opacity = useMotionValue(isRestoredFromFolder ? 0 : 1);
@@ -202,10 +212,55 @@ export default function DraggableTile({
     initialPointerPosRef.current = null;
     hasMovedSinceDragStartRef.current = false;
     setIsDragReady(false);
+    ensureBodyInteractive();
   }, []);
+
+  // Ensure stray listeners & lift scale reset if reorder/touch drag mode exits cleanly
+  useEffect(() => {
+    if (!touchDragEnabled) {
+      cancelLongPress();
+    }
+  }, [touchDragEnabled, cancelLongPress]);
+
+  useEffect(() => {
+    const onGlobalCancel = () => cancelLongPress();
+    window.addEventListener("pointercancel", onGlobalCancel);
+    window.addEventListener("blur", onGlobalCancel);
+    return () => {
+      window.removeEventListener("pointercancel", onGlobalCancel);
+      window.removeEventListener("blur", onGlobalCancel);
+    };
+  }, [cancelLongPress]);
+
+  useEffect(() => {
+    if (dragged) {
+      animate(scale, 1.04, { type: "spring", stiffness: 500, damping: 30 });
+    } else if (!isRestoredFromFolder) {
+      animate(scale, 1, { type: "spring", stiffness: 500, damping: 32 });
+    }
+  }, [dragged, isRestoredFromFolder, scale]);
+
+  const alignTileCenterToTouch = useCallback(
+    (clientX: number, clientY: number) => {
+      const node = elementRef.current;
+      if (!node) return;
+      const rect = node.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const offsetX = clientX - centerX;
+      const offsetY = clientY - centerY;
+      animate(x, offsetX, { duration: 0.14, ease: [0.22, 1, 0.36, 1] });
+      animate(y, offsetY, { duration: 0.14, ease: [0.22, 1, 0.36, 1] });
+    },
+    [x, y],
+  );
 
   const handlePointerDown = useCallback(
     (event: React.PointerEvent) => {
+      if (event.pointerType !== "touch" && event.button !== 0) {
+        return;
+      }
+
       x.stop();
       y.stop();
       x.set(0);
@@ -214,22 +269,33 @@ export default function DraggableTile({
       const isTouchEvent = event.pointerType === "touch";
 
       if (isTouchEvent) {
-        pendingEventRef.current = event;
-        initialPointerPosRef.current = { x: event.clientX, y: event.clientY };
+        // Prevent accidental dragging while scrolling during normal navigation
+        if (!touchDragEnabled) {
+          return;
+        }
+        const pointerSnapshot = {
+          x: event.clientX,
+          y: event.clientY,
+          event,
+        };
+        pendingEventRef.current = pointerSnapshot.event;
+        initialPointerPosRef.current = { x: pointerSnapshot.x, y: pointerSnapshot.y };
         longPressTimerRef.current = setTimeout(() => {
           if (pendingEventRef.current) {
             setIsDragReady(true);
+            haptic.trigger("light");
+            alignTileCenterToTouch(pointerSnapshot.x, pointerSnapshot.y);
             dragControls.start(pendingEventRef.current);
             pendingEventRef.current = null;
             initialPointerPosRef.current = null;
           }
           longPressTimerRef.current = null;
-        }, 200);
+        }, TOUCH_DRAG_HOLD_MS);
       } else {
         dragControls.start(event);
       }
     },
-    [dragControls, x, y],
+    [dragControls, touchDragEnabled, haptic, alignTileCenterToTouch, x, y],
   );
 
   const handlePointerUp = useCallback(() => {
@@ -257,16 +323,23 @@ export default function DraggableTile({
         registerRef(id)(node);
         elementRef.current = node;
       }}
+      data-draggable-item="true"
       layoutId={isRestoredFromFolder ? undefined : layoutId}
-      className={cn("relative w-40", dragged ? "z-30" : undefined)}
+      className={cn(
+        className ?? "w-full max-w-[155px] sm:w-40 sm:max-w-none",
+        "relative no-touch-callout",
+        dragged ? "z-30 rounded-3xl" : undefined,
+      )}
       style={{
         x,
         y,
         opacity,
         scale,
-        touchAction: isDragReady || dragged ? "none" : "auto",
+        transformOrigin: "center center",
+        boxShadow: dragged ? "0 18px 40px rgba(0, 0, 0, 0.55)" : undefined,
+        touchAction: touchDragEnabled && (isDragReady || dragged) ? "none" : "pan-y",
       }}
-      layout={!dragged && !shouldDisableDrag}
+      layout={dragged || shouldDisableDrag ? false : "position"}
       drag
       dragControls={dragControls}
       dragListener={false}
@@ -280,7 +353,7 @@ export default function DraggableTile({
           : { opacity: 0, scale: 0.8, transition: { duration: 0.3 } }
       }
       transition={{
-        layout: { type: "spring", stiffness: 500, damping: 35 },
+        layout: { duration: 0.26, ease: [0.22, 1, 0.36, 1] },
         default: { type: "spring", stiffness: 700, damping: 45 },
       }}
       onDragStart={() => {
@@ -292,6 +365,9 @@ export default function DraggableTile({
       }}
       onDragEnd={async () => {
         const currentOffset = { x: x.get(), y: y.get() };
+        cancelLongPress();
+        setDragged(false);
+        haptic.trigger("light");
 
         const willDrop = await onDrop(false, currentOffset);
 
@@ -313,6 +389,7 @@ export default function DraggableTile({
           onPointerDown: handlePointerDown,
           onPointerUp: handlePointerUp,
           onPointerMove: handlePointerMove,
+          onPointerCancel: handlePointerUp,
         },
         dragged,
       )}

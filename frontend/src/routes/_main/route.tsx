@@ -13,13 +13,15 @@ import { useFolder, useAllFolders, useUpdateFolder } from "@/hooks/useFolders";
 import type { Folder } from "@/types/api";
 import { toast } from "@/routes/__root";
 import GlobalSearchModal from "@/components/GlobalSearchModal";
+import { useEdgeSwipeBack } from "@/hooks/useEdgeSwipeBack";
+import { useVaultHaptics } from "@/lib/haptics";
 
 export const Route = createFileRoute("/_main")({
   component: MainLayout,
 });
 
 function MainLayout() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const routerState = useRouterState();
 
@@ -70,7 +72,10 @@ function MainLayout() {
   };
 
   const handleBack = () => {
-    if (!folder) return;
+    if (!folder) {
+      navigate({ to: "/" });
+      return;
+    }
     if (folder.parent_id) {
       navigate({
         to: "/folder/$folderId",
@@ -80,6 +85,15 @@ function MainLayout() {
       navigate({ to: "/" });
     }
   };
+
+  const haptic = useVaultHaptics();
+  const { swipeProgress } = useEdgeSwipeBack({
+    enabled: isFolderRoute,
+    onBack: () => {
+      haptic.trigger("light");
+      handleBack();
+    },
+  });
 
   const folderDepth = breadcrumb.length;
   const isDeeplyNested = folderDepth >= 2;
@@ -125,12 +139,6 @@ function MainLayout() {
   };
 
   useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      navigate({ to: "/login", replace: true });
-    }
-  }, [isLoading, isAuthenticated, navigate]);
-
-  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.code === "KeyF") {
         e.preventDefault();
@@ -150,27 +158,36 @@ function MainLayout() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  if (isLoading || !isAuthenticated) {
-    return <div className="min-h-screen bg-background" />;
-  }
-
   return (
     <>
-      <header className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between text-white md:p-10 p-6 gap-4">
+      {swipeProgress > 0 && (
+        <div
+          className="fixed left-2 top-1/2 -translate-y-1/2 z-[1200] pointer-events-none flex items-center justify-center rounded-full bg-white/15 border border-white/20 text-white shadow-lg"
+          style={{
+            width: 36,
+            height: 36,
+            opacity: Math.min(1, swipeProgress * 1.2),
+            transform: `translate3d(${swipeProgress * 28}px, -50%, 0) scale(${0.85 + swipeProgress * 0.15})`,
+          }}
+        >
+          <ChevronLeft className="size-4" />
+        </div>
+      )}
+      <header className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between text-white px-6 pb-6 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] md:px-10 md:pb-10 md:pt-[calc(env(safe-area-inset-top,0px)+2.5rem)] gap-4">
         {isFolderRoute ? (
           isDeeplyNested ? (
-            <div className="flex items-center gap-2 md:ml-4 ml-0.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2 md:ml-4 ml-0.5 min-w-0 flex-1 overflow-hidden">
               <Button
                 variant="ghost"
                 size="sm"
                 haptic="light"
-                className="flex items-center gap-1 text-white hover:text-white/80 -ml-2"
+                className="flex items-center gap-1 text-white hover:text-white/80 -ml-2 shrink-0"
                 onClick={handleBack}
               >
                 <ChevronLeft className="size-4" />
               </Button>
               {folderLoading ? (
-                <span className="text-2xl font-medium">...</span>
+                <span className="text-2xl font-medium truncate">...</span>
               ) : (
                 <input
                   ref={folderNameInputRef}
@@ -184,13 +201,13 @@ function MainLayout() {
                       e.currentTarget.blur();
                     }
                   }}
-                  className="text-2xl font-medium bg-transparent border-none p-0 m-0 h-auto outline-none text-white placeholder:text-white/50 focus:outline-none focus:ring-0 truncate"
+                  className="text-2xl font-medium leading-normal bg-transparent border-none p-0 m-0 h-8 min-w-0 flex-1 w-full outline-none text-white placeholder:text-white/50 focus:outline-none focus:ring-0 overflow-hidden text-ellipsis whitespace-nowrap"
                   placeholder="New Folder"
                 />
               )}
             </div>
           ) : (
-            <nav className="flex items-center gap-2 text-sm md:ml-4 ml-0.5 min-w-0 flex-1 overflow-x-auto">
+            <nav className="flex items-center gap-2 text-sm md:ml-4 ml-0.5 min-w-0 flex-1 overflow-hidden">
               <Button
                 variant="ghost"
                 size="sm"
@@ -202,15 +219,19 @@ function MainLayout() {
               {folderLoading ? (
                 <>
                   <span className="text-white/50 text-2xl shrink-0">{" / "}</span>
-                  <span className="text-white/70">...</span>
+                  <span className="text-white/70 truncate">...</span>
                 </>
               ) : (
-                breadcrumb.map((folderItem, _index) => {
+                breadcrumb.map((folderItem) => {
                   const isCurrentFolder = folderItem.id === folder?.id;
                   return (
                     <span
                       key={folderItem.id}
-                      className="flex items-center gap-2 min-w-0"
+                      className={
+                        isCurrentFolder
+                          ? "flex items-center gap-2 min-w-0 flex-1 overflow-hidden"
+                          : "flex items-center gap-2 min-w-0 shrink overflow-hidden"
+                      }
                     >
                       <span className="text-white/50 text-2xl shrink-0">{" / "}</span>
                       {isCurrentFolder ? (
@@ -226,17 +247,17 @@ function MainLayout() {
                               e.currentTarget.blur();
                             }
                           }}
-                          className="text-2xl font-medium bg-transparent border-none p-0 m-0 h-auto outline-none text-white placeholder:text-white/50 focus:outline-none focus:ring-0 truncate"
+                          className="text-2xl font-medium leading-normal bg-transparent border-none p-0 m-0 h-8 min-w-0 flex-1 w-full outline-none text-white placeholder:text-white/50 focus:outline-none focus:ring-0 overflow-hidden text-ellipsis whitespace-nowrap"
                           placeholder="New Folder"
                         />
                       ) : (
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-auto p-0 text-white hover:text-white/80 text-2xl font-medium truncate"
+                          className="h-auto p-0 text-white hover:text-white/80 text-2xl font-medium min-w-0 max-w-full overflow-hidden text-ellipsis whitespace-nowrap block"
                           onClick={() => handleBreadcrumbClick(folderItem.id)}
                         >
-                          {folderItem.name}
+                          <span className="truncate block">{folderItem.name}</span>
                         </Button>
                       )}
                     </span>
@@ -266,11 +287,19 @@ function MainLayout() {
           >
             <SearchIcon strokeWidth={3} className="size-4.5"></SearchIcon>
           </Button>
-          <Link to="/profile">
-            <Button variant="default" size="icon-lg" haptic="light">
-              <UserIcon fill="white" className="size-4.5"></UserIcon>
-            </Button>
-          </Link>
+          {isAuthenticated ? (
+            <Link to="/profile">
+              <Button variant="default" size="icon-lg" haptic="light">
+                <UserIcon fill="white" className="size-4.5"></UserIcon>
+              </Button>
+            </Link>
+          ) : (
+            <Link to="/login">
+              <Button variant="default" size="default" haptic="light" className="text-sm px-4 h-11 rounded-2xl flex items-center justify-center">
+                Sign in
+              </Button>
+            </Link>
+          )}
         </div>
       </header>
       <Outlet />

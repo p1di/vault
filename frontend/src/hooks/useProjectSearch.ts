@@ -156,7 +156,7 @@ export function useProjectSearch({
           } else {
             onTrackClick(selectedTrack);
           }
-        } else if (e.key === "Escape") {
+        } else if (e.key === "Escape" && selectedTrackIndexMain >= 0) {
           e.preventDefault();
           setSelectedTrackIndexMain(-1);
         }

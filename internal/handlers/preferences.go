@@ -65,16 +65,22 @@ func toPreferencesResponse(prefs sqlc.UserPreference) PreferencesResponse {
 }
 
 func (h *PreferencesHandler) GetPreferences(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("unauthorized")
+	userID, _ := httputil.RequireUserID(r)
+	effectiveUserID := int64(userID)
+	if effectiveUserID == 0 {
+		effectiveUserID = h.db.GetDefaultUserID(r.Context())
 	}
 
 	ctx := r.Context()
 
-	prefs, err := h.db.GetUserPreferences(ctx, int64(userID))
-	if err := httputil.HandleDBError(err, "preferences not found", "failed to get preferences"); err != nil {
-		return err
+	prefs, err := h.db.GetUserPreferences(ctx, effectiveUserID)
+	if err != nil {
+		return httputil.OKResult(w, PreferencesResponse{
+			UserID:         0,
+			DefaultQuality: "lossy",
+			CreatedAt:      time.Now().Format(time.RFC3339),
+			UpdatedAt:      time.Now().Format(time.RFC3339),
+		})
 	}
 
 	resp := toPreferencesResponse(prefs)

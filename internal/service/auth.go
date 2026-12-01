@@ -10,6 +10,7 @@ import (
 	"bungleware/vault/internal/auth"
 	"bungleware/vault/internal/db"
 	sqlc "bungleware/vault/internal/db/sqlc"
+	"bungleware/vault/internal/storage"
 )
 
 var (
@@ -50,12 +51,14 @@ type AuthService interface {
 type authService struct {
 	db         *db.DB
 	authConfig auth.Config
+	storage    storage.Storage
 }
 
-func NewAuthService(database *db.DB, authConfig auth.Config) AuthService {
+func NewAuthService(database *db.DB, authConfig auth.Config, storage storage.Storage) AuthService {
 	return &authService{
 		db:         database,
 		authConfig: authConfig,
+		storage:    storage,
 	}
 }
 
@@ -339,6 +342,24 @@ func (s *authService) UpdateUsername(ctx context.Context, userID int64, username
 }
 
 func (s *authService) DeleteUser(ctx context.Context, userID int64) error {
+	// Clean up all project files on disk for this user before deleting records
+	if s.storage != nil {
+		rows, err := s.db.QueryContext(ctx, "SELECT public_id FROM projects WHERE user_id = ?", userID)
+		if err == nil {
+			var projectIDs []string
+			for rows.Next() {
+				var pid string
+				if err := rows.Scan(&pid); err == nil && pid != "" {
+					projectIDs = append(projectIDs, pid)
+				}
+			}
+			rows.Close()
+			for _, pid := range projectIDs {
+				_ = s.storage.DeleteProject(ctx, storage.DeleteProjectInput{ProjectPublicID: pid})
+			}
+		}
+	}
+
 	return s.db.Queries.DeleteUserByID(ctx, userID)
 }
 

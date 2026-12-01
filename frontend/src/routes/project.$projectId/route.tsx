@@ -11,7 +11,12 @@ import {
   Download,
   ListPlus,
   Trash2,
+  CloudDownload,
+  CheckCircle2,
 } from "lucide-react";
+import { useEdgeSwipeBack } from "@/hooks/useEdgeSwipeBack";
+import { useOfflineDownloads } from "@/hooks/useOfflineDownloads";
+import { useVaultHaptics } from "@/lib/haptics";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,7 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   useDeleteProject,
   useProject,
@@ -39,6 +44,7 @@ import { useProjectCoverImage } from "@/hooks/useProjectCoverImage";
 import DeleteProjectModal from "@/components/modals/DeleteProjectModal";
 import LeaveProjectModal from "@/components/modals/LeaveProjectModal";
 import MoveProjectModal from "@/components/modals/MoveProjectModal";
+import ChangeProjectIdModal from "@/components/modals/ChangeProjectIdModal";
 import ShareModal from "@/components/modals/ShareModal";
 import { toast } from "@/routes/__root";
 import * as sharingApi from "@/api/sharing";
@@ -57,6 +63,10 @@ function ProjectLayout() {
   const { data: project } = useProject(projectId);
   const { data: tracks = [] } = useTracks(project ? project.id : null);
   const { addProjectToQueue } = useAudioPlayer();
+  const haptic = useVaultHaptics();
+  const { isProjectOffline, downloadProject, removeProjectOffline } =
+    useOfflineDownloads();
+  const [isSavingOffline, setIsSavingOffline] = useState(false);
   const { imageUrl: projectCoverImage } = useProjectCoverImage(project, "medium");
   const deleteProject = useDeleteProject();
   const duplicateProject = useDuplicateProject();
@@ -68,7 +78,9 @@ function ProjectLayout() {
   const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showChangeIdModal, setShowChangeIdModal] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [isExitingProject, setIsExitingProject] = useState(false);
 
   const { data: sharedProjects = [] } = useQuery({
     queryKey: ["shared-projects"],
@@ -76,7 +88,7 @@ function ProjectLayout() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const isProjectOwned = project && user ? project.user_id === user.id : true;
+  const isProjectOwned = project && user ? project.user_id === user.id : false;
   const isProjectShared =
     project && sharedProjects.some((p) => p.id === project.id);
 
@@ -85,6 +97,114 @@ function ProjectLayout() {
     : null;
 
   const canDownloadProject = isProjectOwned || sharedProject?.allow_downloads;
+
+  // Sync route URL to match project.public_id if loaded via old name/alias
+  useEffect(() => {
+    if (project?.public_id && projectId !== project.public_id) {
+      navigate({
+        to: "/project/$projectId",
+        params: { projectId: project.public_id },
+        replace: true,
+      });
+    }
+  }, [project?.public_id, projectId, navigate]);
+
+  const handleExitProject = () => {
+    if (isExitingProject) return;
+    setIsExitingProject(true);
+    window.setTimeout(() => {
+      if (project?.folder_id && isProjectOwned) {
+        navigate({
+          to: "/folder/$folderId",
+          params: { folderId: String(project.folder_id) },
+        });
+      } else {
+        navigate({ to: "/" });
+      }
+    }, 170);
+  };
+
+  const { swipeProgress } = useEdgeSwipeBack({
+    enabled: true,
+    onBack: () => {
+      haptic.trigger("light");
+      handleExitProject();
+    },
+  });
+
+  const allOffline = isProjectOffline(tracks);
+
+  const handleToggleOfflineProject = async () => {
+    if (!project || tracks.length === 0 || isSavingOffline) return;
+    setIsSavingOffline(true);
+    try {
+      if (allOffline) {
+        await removeProjectOffline(tracks, project.public_id);
+        toast.success("Removed offline project files");
+      } else {
+        const count = await downloadProject(project, tracks);
+        toast.success(
+          `Saved ${count} track${count === 1 ? "" : "s"} for offline playback`,
+        );
+      }
+    } catch {
+      toast.error("Failed to save project for offline playback");
+    } finally {
+      setIsSavingOffline(false);
+    }
+  };
+
+  // Pressing Escape inside a project exits the project
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+
+      // If an input/textarea is focused, allow it to blur without navigating
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          (activeEl as HTMLElement).isContentEditable)
+      ) {
+        (activeEl as HTMLElement).blur();
+        e.preventDefault();
+        return;
+      }
+
+      // If any modal, dropdown menu, dialog, or popover is open, let it close first
+      const hasOpenModal = document.querySelector(
+        '[role="dialog"], [role="menu"], [aria-modal="true"], [data-slot="dropdown-menu-content"], [data-slot="dialog-content"]'
+      );
+      if (
+        hasOpenModal ||
+        showDeleteModal ||
+        showLeaveModal ||
+        showMoveModal ||
+        showShareModal ||
+        showChangeIdModal
+      ) {
+        return;
+      }
+
+      if (e.defaultPrevented) return;
+
+      e.preventDefault();
+      handleExitProject();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    navigate,
+    project?.folder_id,
+    isProjectOwned,
+    showDeleteModal,
+    showLeaveModal,
+    showMoveModal,
+    showShareModal,
+    showChangeIdModal,
+  ]);
 
   const handleLeaveProject = async () => {
     if (!project?.public_id || isLeaving) return;
@@ -157,10 +277,13 @@ function ProjectLayout() {
     if (!project) return;
 
     try {
-      await exportProject.mutateAsync({
+      const result = await exportProject.mutateAsync({
         id: project.public_id,
         projectName: String(project.name),
       });
+      if (result?.savedPath) {
+        toast.success(`Saved to ${result.savedPath}`);
+      }
     } catch (_error) {
       toast.error("Failed to export project");
     }
@@ -186,13 +309,43 @@ function ProjectLayout() {
 
   return (
     <>
-      <div className="min-h-screen bg-background">
-        <header className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between bg-linear-to-b from-background from-30% to-transparent text-white md:p-10 p-6">
+      {swipeProgress > 0 && (
+        <div
+          className="fixed left-2 top-1/2 -translate-y-1/2 z-[1200] pointer-events-none flex items-center justify-center rounded-full bg-white/15 border border-white/20 text-white shadow-lg"
+          style={{
+            width: 36,
+            height: 36,
+            opacity: Math.min(1, swipeProgress * 1.2),
+            transform: `translate3d(${swipeProgress * 28}px, -50%, 0) scale(${0.85 + swipeProgress * 0.15})`,
+          }}
+        >
+          <ChevronLeftIcon className="size-4" />
+        </div>
+      )}
+      <header
+        className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between bg-linear-to-b from-background from-30% to-transparent text-white px-6 pb-6 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] md:px-10 md:pb-10 md:pt-[calc(env(safe-area-inset-top,0px)+2.5rem)]"
+        style={
+          isExitingProject || swipeProgress > 0
+            ? {
+                transform: isExitingProject
+                  ? "translate3d(48px, 0, 0)"
+                  : `translate3d(${swipeProgress * 56}px, 0, 0)`,
+                opacity: isExitingProject
+                  ? 0
+                  : Math.max(0.7, 1 - swipeProgress * 0.25),
+                transition:
+                  swipeProgress > 0 && !isExitingProject
+                    ? "none"
+                    : "transform 170ms cubic-bezier(0.22, 1, 0.36, 1), opacity 170ms ease-out",
+              }
+            : undefined
+        }
+      >
           <Button
             variant="default"
             size="icon-lg"
             haptic="light"
-            onClick={() => window.history.back()}
+            onClick={handleExitProject}
           >
             <ChevronLeftIcon className="size-4.5" />
           </Button>
@@ -220,6 +373,17 @@ function ProjectLayout() {
             >
               <SearchIcon strokeWidth={3} className="size-4.5" />
             </Button>
+            {!user && (
+              <Button
+                variant="default"
+                size="default"
+                haptic="light"
+                className="text-sm px-4 h-11 rounded-2xl flex items-center justify-center"
+                onClick={() => navigate({ to: "/login" })}
+              >
+                Sign in
+              </Button>
+            )}
             <DropdownMenu onOpenChange={(open) => open && prefetchFolders()}>
               <DropdownMenuTrigger asChild>
                 <Button variant="default" size="icon-lg" haptic="light">
@@ -231,23 +395,29 @@ function ProjectLayout() {
                 sideOffset={8}
                 className="w-44 border-muted bg-background"
               >
-                <DropdownMenuItem
-                  onSelect={() =>
-                    window.dispatchEvent(new Event("project-rename"))
-                  }
-                >
-                  <Pencil className="ml-1 mr-1.5 size-4.5" />
-                  Rename
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={handleMoveClick}>
-                  <FolderInput className="ml-1 mr-1.5 size-4.5" />
-                  Move project
-                </DropdownMenuItem>
                 {isProjectOwned && (
-                  <DropdownMenuItem onSelect={handleDuplicateProject}>
-                    <Copy className="ml-1 mr-1.5 size-4.5" />
-                    Duplicate project
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        window.dispatchEvent(new Event("project-rename"))
+                      }
+                    >
+                      <Pencil className="ml-1 mr-1.5 size-4.5" />
+                      Rename
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setShowChangeIdModal(true)}>
+                      <LinkIcon className="ml-1 mr-1.5 size-4.5" />
+                      Change Project ID
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={handleMoveClick}>
+                      <FolderInput className="ml-1 mr-1.5 size-4.5" />
+                      Move project
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={handleDuplicateProject}>
+                      <Copy className="ml-1 mr-1.5 size-4.5" />
+                      Duplicate project
+                    </DropdownMenuItem>
+                  </>
                 )}
                 <DropdownMenuItem
                   onSelect={() =>
@@ -261,6 +431,23 @@ function ProjectLayout() {
                   <DropdownMenuItem onSelect={handleExportProject}>
                     <Download className="ml-1 mr-1.5 size-4.5" />
                     Export project
+                  </DropdownMenuItem>
+                )}
+                {tracks.length > 0 && (
+                  <DropdownMenuItem
+                    disabled={isSavingOffline}
+                    onSelect={handleToggleOfflineProject}
+                  >
+                    {allOffline ? (
+                      <CheckCircle2 className="ml-1 mr-1.5 size-4.5 text-emerald-400" />
+                    ) : (
+                      <CloudDownload className="ml-1 mr-1.5 size-4.5" />
+                    )}
+                    {isSavingOffline
+                      ? "Saving offline..."
+                      : allOffline
+                        ? "Remove offline download"
+                        : "Save for offline"}
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onSelect={handleAddToQueue}>
@@ -294,7 +481,27 @@ function ProjectLayout() {
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
-        </header>
+      </header>
+      <div
+        className="min-h-screen bg-background"
+        style={
+          isExitingProject || swipeProgress > 0
+            ? {
+                transform: isExitingProject
+                  ? "translate3d(48px, 0, 0)"
+                  : `translate3d(${swipeProgress * 56}px, 0, 0)`,
+                opacity: isExitingProject
+                  ? 0
+                  : Math.max(0.7, 1 - swipeProgress * 0.25),
+                willChange: "transform, opacity",
+                transition:
+                  swipeProgress > 0 && !isExitingProject
+                    ? "none"
+                    : "transform 170ms cubic-bezier(0.22, 1, 0.36, 1), opacity 170ms ease-out",
+              }
+            : undefined
+        }
+      >
         <Outlet />
       </div>
 
@@ -329,6 +536,15 @@ function ProjectLayout() {
       />
 
       {project && (
+        <ChangeProjectIdModal
+          isOpen={showChangeIdModal}
+          onClose={() => setShowChangeIdModal(false)}
+          currentPublicId={project.public_id}
+          projectName={String(project.name)}
+        />
+      )}
+
+      {project && (
         <ShareModal
           isOpen={showShareModal}
           onClose={() => setShowShareModal(false)}
@@ -337,6 +553,7 @@ function ProjectLayout() {
           resourceId={project.public_id}
           resourceName={String(project.name)}
           currentVisibility={project.visibility_status}
+          initialAllowDownloads={project.allow_downloads}
           onUpdate={() => {
             queryClient.invalidateQueries({
               queryKey: projectKeys.detail(project.public_id),

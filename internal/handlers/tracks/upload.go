@@ -91,6 +91,8 @@ func (h *TracksHandler) UploadTrack(w http.ResponseWriter, r *http.Request) erro
 	artist := sql.NullString{}
 	if artistVal := r.FormValue("artist"); artistVal != "" {
 		artist = sql.NullString{String: artistVal, Valid: true}
+	} else if project.AuthorOverride.Valid && strings.TrimSpace(project.AuthorOverride.String) != "" {
+		artist = project.AuthorOverride
 	}
 
 	album := sql.NullString{}
@@ -185,6 +187,10 @@ func (h *TracksHandler) UploadTrack(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		slog.Debug("failed to extract metadata", "error", err)
 		metadata = &transcoding.AudioMetadata{}
+	}
+
+	if artist.Valid && artist.String != "" {
+		_ = transcoding.UpdateAudioArtist(saveResult.Path, artist.String)
 	}
 
 	if metadata.Duration > 0 {

@@ -1,5 +1,6 @@
+import { useState, useEffect } from "react";
 import type React from "react";
-import { Search, X, PlusIcon } from "lucide-react";
+import { Search, X, PlusIcon, ArrowUpDown, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { motion, AnimatePresence } from "motion/react";
@@ -13,11 +14,13 @@ import TrackListItem from "@/components/TrackListItem";
 import type { Track } from "@/types/api";
 import { formatDate } from "@/hooks/useProjectUtils";
 import { formatTrackDuration } from "@/lib/duration";
+import { useVaultHaptics } from "@/lib/haptics";
+import { useOfflineDownloads } from "@/hooks/useOfflineDownloads";
 
 interface ProjectTrackListProps {
   tracks: Track[];
   filteredTracks: Track[];
-  project: { name: string; public_id: string; is_shared?: boolean };
+  project: { name: string; public_id: string; is_shared?: boolean; author_override?: string | null };
 
   // Search
   isSearchOpen: boolean;
@@ -49,6 +52,8 @@ interface ProjectTrackListProps {
   handleTrackDrop: (e: React.DragEvent, trackId: string) => void;
 
   onMoreClick: (track: Track) => void;
+  onAddToQueue?: (track: Track) => void;
+  onUpdateTrackArtist?: (track: Track, nextArtist: string) => Promise<void> | void;
   isDraggable: boolean;
 }
 
@@ -79,8 +84,29 @@ export function ProjectTrackList({
   handlePageDragOver,
   handleTrackDrop,
   onMoreClick,
+  onAddToQueue,
+  onUpdateTrackArtist,
   isDraggable,
 }: ProjectTrackListProps) {
+  const haptic = useVaultHaptics();
+  const { isTrackOffline, isTrackDownloading } = useOfflineDownloads();
+  const [isTrackSortMode, setIsTrackSortMode] = useState(false);
+  const [isTouchViewport, setIsTouchViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsTouchViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  // On touch viewports, require explicit Sort mode so touch scrolling and Swipe-to-Queue are conflict-free.
+  const effectiveDraggable =
+    isDraggable && (!isTouchViewport || isTrackSortMode);
   return (
     <>
       <AnimatePresence>
@@ -162,6 +188,37 @@ export function ProjectTrackList({
         </Button>
       )}
 
+      {isDraggable && filteredTracks.length > 1 && (
+        <div className="flex items-center justify-between px-1 mb-2 md:hidden">
+          <span
+            className="text-[11px] uppercase tracking-wider text-[#848484]"
+            style={{ fontFamily: '"IBM Plex Mono", monospace' }}
+          >
+            {isTrackSortMode ? "Drag tracks to reorder" : ""}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              haptic.trigger("selection");
+              setIsTrackSortMode((prev) => !prev);
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[#353333] bg-[#191919] text-xs font-medium text-white/85 cursor-pointer"
+          >
+            {isTrackSortMode ? (
+              <>
+                <Check className="size-3.5 text-emerald-400" />
+                <span>Done</span>
+              </>
+            ) : (
+              <>
+                <ArrowUpDown className="size-3.5 text-[#919191]" />
+                <span>Sort</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
       {tracks.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground">
           <p className="text-lg">No tracks yet</p>
@@ -173,10 +230,23 @@ export function ProjectTrackList({
           <p className="text-sm mt-2">Try a different search term</p>
         </div>
       ) : (
-        <DragDropContext onDragStart={onDragStart} onDragEnd={onDragEnd}>
+        <DragDropContext
+          onDragStart={() => {
+            haptic.trigger("light");
+            onDragStart();
+          }}
+          onDragEnd={(result) => {
+            haptic.trigger("light");
+            onDragEnd(result);
+          }}
+        >
           <Droppable droppableId="tracks">
             {(provided: DroppableProvided) => (
-              <div {...provided.droppableProps} ref={provided.innerRef}>
+              <div
+                {...provided.droppableProps}
+                ref={provided.innerRef}
+                className="overflow-x-hidden"
+              >
                 {filteredTracks.map((track, index) => (
                   <div
                     key={track.public_id}
@@ -210,10 +280,13 @@ export function ProjectTrackList({
                       index={index}
                       trackNumber={index + 1}
                       title={String(track.title)}
+                      artist={track.artist}
+                      projectArtist={project.author_override}
                       dateAdded={String(formatDate(track.created_at))}
                       duration={formatTrackDuration(
                         track.active_version_duration_seconds,
                       )}
+                      isCurrentTrack={currentTrackId === track.public_id}
                       isPlaying={Boolean(
                         isPlaying && currentTrackId === track.public_id,
                       )}
@@ -224,11 +297,25 @@ export function ProjectTrackList({
                       }
                       onClick={() => onTrackClick(track)}
                       onMoreClick={() => onMoreClick(track)}
+                      onAddToQueue={
+                        onAddToQueue ? () => onAddToQueue(track) : undefined
+                      }
+                      onUpdateArtist={
+                        onUpdateTrackArtist
+                          ? (nextArtist) => onUpdateTrackArtist(track, nextArtist)
+                          : undefined
+                      }
+                      isDownloadingOffline={isTrackDownloading(track.public_id)}
+                      isOffline={isTrackOffline(
+                        track.public_id,
+                        track.active_version_id ?? null,
+                      )}
                       isShared={track.visibility_status === "public"}
                       isSharedWithUsers={
                         (track as any).is_shared && !(project as any).is_shared
                       }
-                      isDraggable={isDraggable}
+                      isDraggable={effectiveDraggable}
+                      showDragHandle={isTrackSortMode}
                     />
                   </div>
                 ))}

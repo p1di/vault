@@ -30,6 +30,7 @@ export async function emptyFolder(id: number): Promise<void> {
   return post<void>(`/api/folders/${id}/empty`, {})
 }
 
-export async function deleteFolder(id: number): Promise<void> {
-  return del<void>(`/api/folders/${id}`)
+export async function deleteFolder(id: number, deleteContents: boolean = false): Promise<void> {
+  const query = deleteContents ? '?delete_contents=true' : ''
+  return del<void>(`/api/folders/${id}${query}`)
 }

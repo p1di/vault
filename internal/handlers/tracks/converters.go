@@ -89,6 +89,7 @@ func convertTrack(track sqlc.Track) shared.TrackResponse {
 		NotesUpdatedAt:  httputil.FormatNullTime(track.NotesUpdatedAt),
 		ActiveVersionID: httputil.NullInt64ToPtr(track.ActiveVersionID),
 		TrackOrder:      track.TrackOrder,
+		Lyrics:          httputil.NullStringToPtr(track.Lyrics),
 		CreatedAt:       httputil.FormatNullTimeString(track.CreatedAt),
 		UpdatedAt:       httputil.FormatNullTimeString(track.UpdatedAt),
 	}
@@ -114,6 +115,7 @@ func convertTrackWithDetails(row sqlc.GetTrackWithDetailsRow) shared.TrackListRe
 			UpdatedAt:                    httputil.FormatNullTimeString(row.UpdatedAt),
 			Waveform:                     httputil.NullStringToPtr(row.Waveform),
 			LossyTranscodingStatus:       httputil.NullStringToPtr(row.LossyTranscodingStatus),
+			Lyrics:                       httputil.NullStringToPtr(row.Lyrics),
 		},
 		ActiveVersionName: &row.ActiveVersionName,
 		ProjectName:       &row.ProjectName,
@@ -121,7 +123,7 @@ func convertTrackWithDetails(row sqlc.GetTrackWithDetailsRow) shared.TrackListRe
 }
 
 func convertTracksWithDetails(rows []sqlc.ListTracksWithDetailsByProjectIDRow) []shared.TrackListResponse {
-	return convertTracksWithDetailsWithPermissions(rows, 0, true, nil)
+	return convertTracksWithDetailsWithPermissions(rows, 0, true, nil, nil)
 }
 
 func convertSearchTracksRows(rows []sqlc.SearchTracksAccessibleByUserRow) []shared.TrackListResponse {
@@ -158,7 +160,7 @@ func convertSearchTracksRows(rows []sqlc.SearchTracksAccessibleByUserRow) []shar
 	return result
 }
 
-func convertTracksWithDetailsWithPermissions(rows []sqlc.ListTracksWithDetailsByProjectIDRow, userID int64, isProjectOwner bool, projectShare *sqlc.UserProjectShare) []shared.TrackListResponse {
+func convertTracksWithDetailsWithPermissions(rows []sqlc.ListTracksWithDetailsByProjectIDRow, userID int64, isProjectOwner bool, projectShare *sqlc.UserProjectShare, projectAuthor *string) []shared.TrackListResponse {
 	result := make([]shared.TrackListResponse, len(rows))
 	for i, row := range rows {
 		var canEdit *bool
@@ -174,6 +176,11 @@ func convertTracksWithDetailsWithPermissions(rows []sqlc.ListTracksWithDetailsBy
 			canDownload = &projectShare.CanDownload
 		}
 
+		artist := httputil.NullStringToPtr(row.Artist)
+		if (artist == nil || *artist == "") && projectAuthor != nil && *projectAuthor != "" {
+			artist = projectAuthor
+		}
+
 		result[i] = shared.TrackListResponse{
 			TrackResponse: shared.TrackResponse{
 				ID:                           row.ID,
@@ -181,7 +188,7 @@ func convertTracksWithDetailsWithPermissions(rows []sqlc.ListTracksWithDetailsBy
 				ProjectID:                    row.ProjectID,
 				PublicID:                     row.PublicID,
 				Title:                        row.Title,
-				Artist:                       httputil.NullStringToPtr(row.Artist),
+				Artist:                       artist,
 				Album:                        httputil.NullStringToPtr(row.Album),
 				Key:                          httputil.NullStringToPtr(row.Key),
 				Bpm:                          httputil.NullInt64ToPtr(row.Bpm),
@@ -196,6 +203,7 @@ func convertTracksWithDetailsWithPermissions(rows []sqlc.ListTracksWithDetailsBy
 				UpdatedAt:                    httputil.FormatNullTimeString(row.UpdatedAt),
 				Waveform:                     httputil.NullStringToPtr(row.Waveform),
 				LossyTranscodingStatus:       httputil.NullStringToPtr(row.LossyTranscodingStatus),
+				Lyrics:                       httputil.NullStringToPtr(row.Lyrics),
 			},
 			ActiveVersionName: &row.ActiveVersionName,
 			ProjectName:       &row.ProjectName,

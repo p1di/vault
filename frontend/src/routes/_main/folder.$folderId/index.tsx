@@ -3,10 +3,13 @@ import DraggableProjectGrid from "@/components/DraggableProjectGrid";
 import { useFolderContents, useCreateFolder } from "@/hooks/useFolders";
 import { useCreateProject } from "@/hooks/useProjects";
 import MorphingAddButton from "@/components/MorphingAddButton";
+import CreateProjectModal from "@/components/modals/CreateProjectModal";
+import { useUntitledImport } from "@/contexts/UntitledImportContext";
 import { toast } from "@/routes/__root";
 import LinkNotAvailable from "@/components/LinkNotAvailable";
-import { useEffect, useRef, useMemo } from "react";
+import { useEffect, useRef, useMemo, useState } from "react";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
+import { useAuth } from "@/contexts/AuthContext";
 
 export const Route = createFileRoute("/_main/folder/$folderId/")({
   component: FolderPage,
@@ -17,12 +20,14 @@ function FolderPage() {
   const folderIdNum = parseInt(folderId, 10);
   const { data: contents, isLoading, error } = useFolderContents(folderIdNum);
   const { currentTrack, queue } = useAudioPlayer();
+  const { isAuthenticated } = useAuth();
+  const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
+  const { openModal: openImportUntitled } = useUntitledImport();
   const createProject = useCreateProject();
   const createFolder = useCreateFolder();
   const navigate = useNavigate();
   const contentRef = useRef<HTMLDivElement>(null);
   const lastFolderIdRef = useRef<string | null>(null);
-  const pendingShowTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const projects = useMemo(() => {
     const allProjects = contents?.projects || [];
@@ -45,67 +50,50 @@ function FolderPage() {
     const currentFolderId = folderId;
 
     if (lastFolderIdRef.current !== currentFolderId && contentRef.current) {
-      if (pendingShowTimerRef.current) {
-        clearTimeout(pendingShowTimerRef.current);
-        pendingShowTimerRef.current = null;
+      if (!contents) {
+        contentRef.current.classList.remove("animate-folder-enter");
+        contentRef.current.classList.add("opacity-0");
       }
-
-      contentRef.current.classList.remove("folder-content-visible");
-      contentRef.current.classList.add("folder-content-hidden");
-
-      void contentRef.current.offsetWidth;
 
       lastFolderIdRef.current = currentFolderId;
     }
-  }, [folderId]);
+  }, [folderId, contents]);
 
   useEffect(() => {
     if (
       contentRef.current &&
-      contents &&
-      !isLoading &&
+      (contents || !isLoading) &&
       lastFolderIdRef.current === folderId
     ) {
-      if (pendingShowTimerRef.current) {
-        clearTimeout(pendingShowTimerRef.current);
-      }
-
-      pendingShowTimerRef.current = setTimeout(() => {
-        if (contentRef.current && lastFolderIdRef.current === folderId) {
-          contentRef.current.classList.remove("folder-content-hidden");
-          contentRef.current.classList.add("folder-content-visible");
-          pendingShowTimerRef.current = null;
-        }
-      }, 50);
-
-      return () => {
-        if (pendingShowTimerRef.current) {
-          clearTimeout(pendingShowTimerRef.current);
-          pendingShowTimerRef.current = null;
-        }
-      };
+      contentRef.current.classList.remove("opacity-0");
+      contentRef.current.classList.add("animate-folder-enter");
     }
   }, [folderId, contents, isLoading]);
 
-  const handleCreateProject = async () => {
-    try {
-      const newProject = await createProject.mutateAsync({
-        name: "New Project",
-        description: "Click to edit description",
-        folder_id: folderIdNum,
-      });
-
-      navigate({
-        to: "/project/$projectId",
-        params: { projectId: String(newProject.public_id) },
-      });
-    } catch (error) {
-      toast.error("Failed to create project");
-      console.error("Error creating project:", error);
+  const handleCreateProject = () => {
+    if (!isAuthenticated) {
+      toast.error("Please sign in to create a project");
+      navigate({ to: "/login" });
+      return;
     }
+    setIsCreateProjectOpen(true);
+  };
+
+  const handleImportUntitled = () => {
+    if (!isAuthenticated) {
+      toast.error("Please sign in to import a project");
+      navigate({ to: "/login" });
+      return;
+    }
+    openImportUntitled(folderIdNum);
   };
 
   const handleCreateFolder = async () => {
+    if (!isAuthenticated) {
+      toast.error("Please sign in to create a folder");
+      navigate({ to: "/login" });
+      return;
+    }
     try {
       await createFolder.mutateAsync({
         name: "New Folder",
@@ -123,17 +111,11 @@ function FolderPage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <style>{`
-        .folder-content-hidden {
-          opacity: 0;
-        }
-        .folder-content-visible {
-          opacity: 1;
-          transition: opacity 300ms ease-in-out;
-        }
-      `}</style>
-      <div className="mx-auto max-w-4xl px-6 md:pt-35 pt-30 pb-12">
-        <div ref={contentRef} className="folder-content-hidden">
+      <div className="mx-auto max-w-4xl px-4 sm:px-6 md:pt-35 pt-30 pb-12">
+        <div
+          ref={contentRef}
+          className={contents ? "animate-folder-enter" : "opacity-0"}
+        >
           <DraggableProjectGrid
             key={folderId}
             initialProjects={projects}
@@ -165,6 +147,7 @@ function FolderPage() {
         <MorphingAddButton
           onAddProject={handleCreateProject}
           onAddFolder={handleCreateFolder}
+          onImportUntitled={handleImportUntitled}
           isCreatingProject={createProject.isPending}
           isCreatingFolder={createFolder.isPending}
           className={`transition-all duration-100 ${
@@ -175,6 +158,12 @@ function FolderPage() {
               ? "bottom-[130px] sm:bottom-[145px]"
               : "bottom-8"
           }
+        />
+        <CreateProjectModal
+          isOpen={isCreateProjectOpen}
+          onClose={() => setIsCreateProjectOpen(false)}
+          folderId={folderIdNum}
+          onOpenImportUntitled={() => openImportUntitled(folderIdNum)}
         />
       </div>
     </div>

@@ -134,9 +134,9 @@ func (h *SharingHandler) ShareTrackWithUsers(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *SharingHandler) ListProjectsSharedWithMe(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	if userID == 0 {
+		return httputil.OKResult(w, []shared.ProjectResponse{})
 	}
 	ctx := r.Context()
 
@@ -166,9 +166,9 @@ func (h *SharingHandler) ListProjectsSharedWithMe(w http.ResponseWriter, r *http
 }
 
 func (h *SharingHandler) ListTracksSharedWithMe(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
+	userID, _ := httputil.RequireUserID(r)
+	if userID == 0 {
+		return httputil.OKResult(w, []shared.SharedTrackResponse{})
 	}
 	ctx := r.Context()
 

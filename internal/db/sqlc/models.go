@@ -103,6 +103,8 @@ type Project struct {
 	SharedWithInstanceUsers sql.NullBool   `json:"shared_with_instance_users"`
 	CustomOrder             int64          `json:"custom_order"`
 	CoverProcessed          sql.NullBool   `json:"cover_processed"`
+	StreamingLinks          sql.NullString `json:"streaming_links"`
+	ReleaseDate             sql.NullString `json:"release_date"`
 }
 
 type ProjectShareToken struct {
@@ -202,6 +204,19 @@ type Track struct {
 	PasswordHash            sql.NullString `json:"password_hash"`
 	OriginInstanceUrl       sql.NullString `json:"origin_instance_url"`
 	SharedWithInstanceUsers sql.NullBool   `json:"shared_with_instance_users"`
+	Lyrics                  sql.NullString `json:"lyrics"`
+}
+
+type Artist struct {
+	ID             int64          `json:"id"`
+	Name           string         `json:"name"`
+	Description    sql.NullString `json:"description"`
+	PhotoPath      sql.NullString `json:"photo_path"`
+	PhotoMime      sql.NullString `json:"photo_mime"`
+	PhotoUpdatedAt sql.NullTime   `json:"photo_updated_at"`
+	StreamingLinks sql.NullString `json:"streaming_links"`
+	CreatedAt      sql.NullTime   `json:"created_at"`
+	UpdatedAt      sql.NullTime   `json:"updated_at"`
 }
 
 type TrackFile struct {

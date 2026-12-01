@@ -27,6 +27,7 @@ import {
 import { useTrack } from "@/hooks/useTracks";
 import { useProjects } from "@/hooks/useProjects";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { trackKeys } from "@/hooks/useTracks";
 import type { Track, Project } from "@/types/api";
@@ -60,6 +61,7 @@ export const Route = createFileRoute("/shared-track/$trackId/")({
 
 function SharedTrackPage() {
   const navigate = useNavigate();
+  const lightweightMode = useLightweightMode();
   const { trackId } = Route.useParams();
   const { data: track, isLoading: trackLoading } = useTrack(trackId);
 
@@ -618,13 +620,15 @@ function SharedTrackPage() {
 
             <div className="flex gap-2 mb-6">
               <div className="flex items-center gap-2 shrink-0">
-                <Filter
-                  id="shared-track-play-button-filter"
-                  blur={playButtonBlur}
-                  scaleRatio={playButtonScaleRatio}
-                  specularOpacity={playButtonSpecularOpacity}
-                  specularSaturation={playButtonSpecularSaturation}
-                />
+                {!lightweightMode && (
+                  <Filter
+                    id="shared-track-play-button-filter"
+                    blur={playButtonBlur}
+                    scaleRatio={playButtonScaleRatio}
+                    specularOpacity={playButtonSpecularOpacity}
+                    specularSaturation={playButtonSpecularSaturation}
+                  />
+                )}
 
                 <motion.button
                   type="button"
@@ -675,7 +679,7 @@ function SharedTrackPage() {
                   transition={{ duration: 0.4, ease: [0.32, 0.72, 0, 1] }}
                   className="absolute right-6 top-0 bottom-0 w-[calc(50%-1.25rem)] pt-10 md:pt-0"
                 >
-                  <div className="md:sticky md:top-31 md:self-start backdrop-blur-sm rounded-2xl p-6 border-white/10">
+                  <div className={`md:sticky md:top-31 md:self-start ${lightweightMode ? "" : "backdrop-blur-sm"} rounded-2xl p-6 border-white/10`}>
                     <NotesPanel
                       mode="track"
                       selectedTrack={track}

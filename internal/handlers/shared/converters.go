@@ -1,8 +1,10 @@
 package shared
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	sqlc "bungleware/vault/internal/db/sqlc"
 	"bungleware/vault/internal/httputil"
@@ -57,6 +59,8 @@ func ConvertProject(project sqlc.Project) ProjectResponse {
 		AllowDownloads:   project.AllowDownloads,
 		OwnerUsername:    "",
 		IsShared:         false,
+		StreamingLinks:   httputil.NullStringToPtr(project.StreamingLinks),
+		ReleaseDate:      httputil.NullStringToPtr(project.ReleaseDate),
 		CreatedAt:        httputil.FormatNullTimeString(project.CreatedAt),
 		UpdatedAt:        httputil.FormatNullTimeString(project.UpdatedAt),
 	}
@@ -72,6 +76,7 @@ func ConvertProjectRowWithShared(projectRow interface{}, isShared bool) ProjectR
 		coverArtPath                                            sql.NullString
 		createdAt, updatedAt, coverArtUpdatedAt, notesUpdatedAt sql.NullTime
 		folderID                                                sql.NullInt64
+		customOrder                                             int64
 		allowEditing, allowDownloads                            bool
 	)
 
@@ -83,6 +88,7 @@ func ConvertProjectRowWithShared(projectRow interface{}, isShared bool) ProjectR
 		coverArtPath, createdAt, updatedAt = row.CoverArtPath, row.CreatedAt, row.UpdatedAt
 		coverArtUpdatedAt, notesUpdatedAt = row.CoverArtUpdatedAt, row.NotesUpdatedAt
 		folderID, visibilityStatus = row.FolderID, row.VisibilityStatus
+		customOrder = row.CustomOrder
 		allowEditing, allowDownloads, ownerUsername = row.AllowEditing, row.AllowDownloads, row.OwnerUsername
 	case sqlc.ListRootProjectsRow:
 		id, userID, publicID, name = row.ID, row.UserID, row.PublicID, row.Name
@@ -91,6 +97,7 @@ func ConvertProjectRowWithShared(projectRow interface{}, isShared bool) ProjectR
 		coverArtPath, createdAt, updatedAt = row.CoverArtPath, row.CreatedAt, row.UpdatedAt
 		coverArtUpdatedAt, notesUpdatedAt = row.CoverArtUpdatedAt, row.NotesUpdatedAt
 		folderID, visibilityStatus = row.FolderID, row.VisibilityStatus
+		customOrder = row.CustomOrder
 		allowEditing, allowDownloads, ownerUsername = row.AllowEditing, row.AllowDownloads, row.OwnerUsername
 	case sqlc.ListProjectsInFolderRow:
 		id, userID, publicID, name = row.ID, row.UserID, row.PublicID, row.Name
@@ -99,6 +106,7 @@ func ConvertProjectRowWithShared(projectRow interface{}, isShared bool) ProjectR
 		coverArtPath, createdAt, updatedAt = row.CoverArtPath, row.CreatedAt, row.UpdatedAt
 		coverArtUpdatedAt, notesUpdatedAt = row.CoverArtUpdatedAt, row.NotesUpdatedAt
 		folderID, visibilityStatus = row.FolderID, row.VisibilityStatus
+		customOrder = row.CustomOrder
 		allowEditing, allowDownloads, ownerUsername = row.AllowEditing, row.AllowDownloads, row.OwnerUsername
 	}
 
@@ -141,6 +149,7 @@ func ConvertProjectRowWithShared(projectRow interface{}, isShared bool) ProjectR
 		NotesUpdatedAt:   notesUpdatedAtPtr,
 		CoverURL:         coverURL,
 		FolderID:         folderIDPtr,
+		CustomOrder:      &customOrder,
 		VisibilityStatus: visibilityStatus,
 		AllowEditing:     allowEditing,
 		AllowDownloads:   allowDownloads,
@@ -165,4 +174,38 @@ func BuildCoverURL(publicID string, updatedAt sql.NullTime) string {
 		return fmt.Sprintf("%s?t=%d", base, updatedAt.Time.Unix())
 	}
 	return base
+}
+
+// HydrateProjectReleaseDates populates release_date for slices returned from sqlc row queries.
+func HydrateProjectReleaseDates(ctx context.Context, db *sql.DB, projects []ProjectResponse) {
+	if db == nil || len(projects) == 0 {
+		return
+	}
+	placeholders := make([]string, len(projects))
+	args := make([]any, len(projects))
+	idxByID := make(map[int64][]int, len(projects))
+	for i := range projects {
+		placeholders[i] = "?"
+		args[i] = projects[i].ID
+		idxByID[projects[i].ID] = append(idxByID[projects[i].ID], i)
+	}
+	query := fmt.Sprintf(
+		"SELECT id, release_date FROM projects WHERE id IN (%s) AND release_date IS NOT NULL AND release_date != ''",
+		strings.Join(placeholders, ","),
+	)
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var releaseDate sql.NullString
+		if err := rows.Scan(&id, &releaseDate); err == nil && releaseDate.Valid && releaseDate.String != "" {
+			val := releaseDate.String
+			for _, idx := range idxByID[id] {
+				projects[idx].ReleaseDate = &val
+			}
+		}
+	}
 }

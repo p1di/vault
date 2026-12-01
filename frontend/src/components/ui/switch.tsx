@@ -10,6 +10,7 @@ import {
 import { Filter } from "virtual:refractionFilter?width=32&height=22&radius=11&bezelWidth=5&glassThickness=11&refractiveIndex=1.5";
 
 import { cn } from "@/lib/utils";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
 
 function Switch({
   className,
@@ -26,6 +27,7 @@ function Switch({
   const thumbRadius = thumbHeight / 2;
   const sliderRef = React.useRef<HTMLDivElement>(null);
   const filterId = React.useId();
+  const lightweightMode = useLightweightMode();
 
   const THUMB_REST_SCALE = 0.75;
   const THUMB_ACTIVE_SCALE = 1.1;
@@ -185,13 +187,15 @@ function Switch({
           }
         }}
       >
-        <Filter
-          id={`thumb-filter-${filterId}`}
-          blur={0.2}
-          scaleRatio={scaleRatio}
-          specularOpacity={0.15}
-          specularSaturation={1.5}
-        />
+        {!lightweightMode && (
+          <Filter
+            id={`thumb-filter-${filterId}`}
+            blur={0.2}
+            scaleRatio={scaleRatio}
+            specularOpacity={0.15}
+            specularSaturation={1.5}
+          />
+        )}
         <motion.div
           className="absolute"
           onTouchStart={(e) => {

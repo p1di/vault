@@ -16,6 +16,7 @@ import { useColorExtractor } from "@/hooks/useColorExtractor";
 import { motion, useMotionValue, useSpring, useTransform } from "motion/react";
 import { Filter } from "virtual:refractionFilter?width=48&height=48&radius=16&bezelWidth=12&glassThickness=40&refractiveIndex=1.45&bezelType=convex_squircle";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
+import { useLightweightMode } from "@/contexts/VaultSettingsContext";
 import { Button } from "@/components/ui/button";
 import { useWebHaptics } from "web-haptics/react";
 import { useProjectCoverImage } from "@/hooks/useProjectCoverImage";
@@ -65,12 +66,14 @@ interface TrackCardProps {
     onPointerDown: (event: React.PointerEvent) => void;
     onPointerUp?: (event: React.PointerEvent) => void;
     onPointerMove?: (event: React.PointerEvent) => void;
+    onPointerCancel?: (event: React.PointerEvent) => void;
   } & React.HTMLAttributes<HTMLDivElement>;
   isDragging?: boolean;
   dragScaleDown?: boolean;
   hoverAsFolder?: boolean;
   hoverFolderItems?: any[];
   isDropping?: boolean;
+  viewMode?: "grid" | "library";
 }
 
 export function TrackCard({
@@ -90,6 +93,7 @@ export function TrackCard({
   hoverAsFolder,
   hoverFolderItems = EMPTY_FOLDER_ITEMS,
   isDropping = false,
+  viewMode = "grid",
 }: TrackCardProps) {
   const [gradientColors, setGradientColors] = useState<string[]>([
     "#8FC7FF",
@@ -103,6 +107,7 @@ export function TrackCard({
   const prevHoverRef = useRef<boolean | undefined>(undefined);
   const { play, pause, isPlaying, currentTrack } = useAudioPlayer();
   const haptic = useWebHaptics();
+  const lightweightMode = useLightweightMode();
 
   const playButtonPointerDown = useMotionValue(0);
   const playButtonIsUp = useTransform(
@@ -166,7 +171,10 @@ export function TrackCard({
     if (
       target.closest("button") ||
       target.closest('[role="menuitem"]') ||
-      target.closest('[role="menu"]')
+      target.closest('[role="menu"]') ||
+      target.closest('[data-slot="dropdown-menu-trigger"]') ||
+      target.closest('[data-slot="dropdown-menu-content"]') ||
+      target.closest('[data-mobile-sheet-backdrop="true"]')
     ) {
       return;
     }
@@ -256,6 +264,38 @@ export function TrackCard({
     "small"
   );
 
+  const trackAuthorDisplay =
+    (typeof track.artist === "string" && track.artist.trim()
+      ? track.artist
+      : null) ||
+    (typeof track.sharedBy === "string" && track.sharedBy.trim()
+      ? track.sharedBy
+      : null) ||
+    (typeof track.projectName === "string" ? track.projectName : null) ||
+    "Unknown Artist";
+
+  const isTrackPlaying = Boolean(isPlaying && currentTrack?.id === track.public_id);
+
+  const [gridFilterReady, setGridFilterReady] = useState(
+    () => viewMode === "grid" && !lightweightMode
+  );
+
+  useEffect(() => {
+    if (lightweightMode || viewMode === "library") {
+      setGridFilterReady(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setGridFilterReady(true);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [viewMode, lightweightMode]);
+
+  const morphTransition = {
+    duration: 0.26,
+    ease: [0.22, 1, 0.36, 1] as const,
+  };
+
   return (
     <div
       onClick={handleCardClick}
@@ -263,17 +303,131 @@ export function TrackCard({
       role="button"
       tabIndex={0}
       className={cn(
-        "relative group w-full text-left focus:outline-none cursor-pointer transition-transform duration-300",
-        dragScaleDown && isDragging ? "scale-[0.5]" : undefined,
+        "relative group w-full text-left focus:outline-none cursor-pointer",
+        dragScaleDown && isDragging && "scale-[0.5] transition-transform duration-300",
         className
       )}
     >
-      {/* Disc Container */}
-      <div
-        className="relative aspect-square rounded-(--card-border-radius) border border-(--card-border) bg-neutral-800/40"
-        style={{ touchAction: "auto" }}
-        {...dragHandleProps}
-      >
+      {viewMode === "library" ? (
+        <div
+          className="flex items-center gap-3.5 w-full px-3 py-2.5 rounded-2xl border border-[#2d2c2c] bg-[#1c1c1c]/80 hover:bg-[#232222] hover:border-[#3b3939] transition-colors"
+          style={{ touchAction: "pan-y" }}
+          onPointerDown={dragHandleProps?.onPointerDown}
+          onPointerUp={dragHandleProps?.onPointerUp}
+          onPointerMove={dragHandleProps?.onPointerMove}
+          onPointerCancel={dragHandleProps?.onPointerCancel}
+        >
+          <motion.div
+            layoutId={`track-cover-${track.public_id}`}
+            transition={morphTransition}
+            className="relative size-12 sm:size-13 rounded-full overflow-hidden border border-(--card-border) bg-neutral-800 shrink-0"
+          >
+            {track.projectCoverUrl ? (
+              <img
+                src={track.projectCoverUrl}
+                alt={track.title}
+                className="size-full object-cover"
+                draggable={false}
+              />
+            ) : (
+              <div className="size-full bg-neutral-800 flex items-center justify-center text-white/40 text-sm font-semibold">
+                {String(track.title).charAt(0).toUpperCase()}
+              </div>
+            )}
+          </motion.div>
+          <motion.div
+            layout="position"
+            layoutId={`track-meta-${track.public_id}`}
+            transition={morphTransition}
+            className="min-w-0 flex-1"
+          >
+            <div className="truncate text-sm sm:text-[15px] font-semibold text-foreground">
+              {track.title}
+            </div>
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-[#919191] mt-0.5">
+              {isShared && <Users className="size-3 text-[#919191] shrink-0" />}
+              <span className="truncate">{trackAuthorDisplay}</span>
+            </div>
+          </motion.div>
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={isTrackPlaying ? "Pause" : "Play"}
+              onClick={handlePlayPause}
+              className="size-8 rounded-xl text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              {isTrackPlaying ? (
+                <Pause className="size-4" fill="white" stroke="white" />
+              ) : (
+                <Play className="size-4" fill="white" stroke="white" />
+              )}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Track options"
+                  className="size-8 rounded-xl text-[#919191] hover:text-white hover:bg-white/10 transition-none"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                side="top"
+                className="w-44 border-muted bg-background"
+              >
+                {onAddToQueue && (
+                  <DropdownMenuItem onSelect={onAddToQueue}>
+                    <ListPlus className="ml-1 mr-1.5 size-4.5" />
+                    Add to queue
+                  </DropdownMenuItem>
+                )}
+                {onMove && (
+                  <DropdownMenuItem onSelect={onMove}>
+                    <FolderInput className="ml-1 mr-1.5 size-4.5" />
+                    Move
+                  </DropdownMenuItem>
+                )}
+                {(isOwned || canDownload) && onExport && (
+                  <DropdownMenuItem onSelect={onExport}>
+                    <Download className="ml-1 mr-1.5 size-4.5" />
+                    Export
+                  </DropdownMenuItem>
+                )}
+                {!isOwned && onLeave && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" onSelect={onLeave}>
+                      <LogOut className="ml-1 mr-1.5 size-4.5" />
+                      Leave
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Disc Container */}
+          <motion.div
+            layoutId={`track-cover-${track.public_id}`}
+            transition={morphTransition}
+            className="relative aspect-square rounded-(--card-border-radius) border border-(--card-border) bg-neutral-800/40"
+            style={{ touchAction: "pan-y" }}
+            onPointerDown={dragHandleProps?.onPointerDown}
+            onPointerUp={dragHandleProps?.onPointerUp}
+            onPointerMove={dragHandleProps?.onPointerMove}
+            onPointerCancel={dragHandleProps?.onPointerCancel}
+          >
         {/* Original disc that transitions to top-left position */}
         <motion.div
           className={cn(
@@ -389,13 +543,15 @@ export function TrackCard({
         )}
 
         {/* Glass filter for play/pause button */}
-        <Filter
-          id={`play-button-filter-${track.public_id}`}
-          blur={playButtonBlur}
-          scaleRatio={playButtonScaleRatio}
-          specularOpacity={playButtonSpecularOpacity}
-          specularSaturation={playButtonSpecularSaturation}
-        />
+        {gridFilterReady && (
+          <Filter
+            id={`play-button-filter-${track.public_id}`}
+            blur={playButtonBlur}
+            scaleRatio={playButtonScaleRatio}
+            specularOpacity={playButtonSpecularOpacity}
+            specularSaturation={playButtonSpecularSaturation}
+          />
+        )}
 
         {/* Play/Pause Button */}
         <motion.button
@@ -404,13 +560,15 @@ export function TrackCard({
             isPlaying && currentTrack?.id === track.public_id ? "Pause" : "Play"
           }
           className={cn(
-            "absolute -bottom-3 -right-3 z-30 shadow-md transition-opacity size-12 rounded-[16px] flex items-center justify-center",
+            "absolute -bottom-3 -right-3 z-30 shadow-md transition-opacity size-12 rounded-[16px] flex items-center justify-center border border-white/10",
             isDragging || hoverAsFolder
               ? "opacity-0 pointer-events-none"
               : undefined
           )}
           style={{
-            backdropFilter: `url(#play-button-filter-${track.public_id})`,
+            backdropFilter: gridFilterReady
+              ? `url(#play-button-filter-${track.public_id})`
+              : undefined,
             backgroundColor: playButtonBackgroundColor,
             scale: playButtonScaleSpring,
           }}
@@ -429,13 +587,15 @@ export function TrackCard({
             <Play className="size-5" fill="white" stroke="white" />
           )}
         </motion.button>
-      </div>
+      </motion.div>
 
       {/* Track Info */}
       <motion.div
+        layout="position"
+        layoutId={`track-meta-${track.public_id}`}
         className="mt-3 h-11"
         animate={{ opacity: isDragging ? 0.8 : 1 }}
-        transition={{ duration: 0.3 }}
+        transition={morphTransition}
       >
         <div className="relative h-full">
           <div
@@ -514,6 +674,8 @@ export function TrackCard({
                   aria-label="Track options"
                   className="-mr-3 select-none p-0 h-5 rounded-md hover:bg-muted/30 transition-none"
                   onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <MoreHorizontal />
@@ -584,6 +746,8 @@ export function TrackCard({
           </div>
         </div>
       </motion.div>
+        </>
+      )}
     </div>
   );
 }

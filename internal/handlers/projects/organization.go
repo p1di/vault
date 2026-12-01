@@ -167,3 +167,79 @@ func (h *ProjectsHandler) MoveProjectsToFolder(w http.ResponseWriter, r *http.Re
 	}
 	return httputil.OKResult(w, response)
 }
+
+type reorderProjectItem struct {
+	ID          int64 `json:"id"`
+	CustomOrder int64 `json:"custom_order"`
+}
+
+type reorderProjectsRequest struct {
+	Projects []reorderProjectItem `json:"projects"`
+}
+
+func (h *ProjectsHandler) ReorderProjects(w http.ResponseWriter, r *http.Request) error {
+	userID, err := httputil.RequireUserID(r)
+	if err != nil {
+		return apperr.NewUnauthorized("user not found in context")
+	}
+
+	req, err := httputil.DecodeJSON[reorderProjectsRequest](r)
+	if err != nil {
+		return apperr.NewBadRequest("invalid request body")
+	}
+
+	if len(req.Projects) == 0 {
+		return apperr.NewBadRequest("projects cannot be empty")
+	}
+
+	ctx := r.Context()
+	uid := int64(userID)
+
+	for _, item := range req.Projects {
+		project, err := h.db.Queries.GetProjectByID(ctx, item.ID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return apperr.NewInternal("failed to query project", err)
+		}
+
+		if project.UserID == uid {
+			if _, err := h.db.UpdateProjectCustomOrder(ctx, sqlc.UpdateProjectCustomOrderParams{
+				CustomOrder: item.CustomOrder,
+				ID:          item.ID,
+				UserID:      uid,
+			}); err != nil {
+				return apperr.NewInternal("failed to update project order", err)
+			}
+		} else {
+			_, shareErr := h.db.Queries.GetUserProjectShare(ctx, sqlc.GetUserProjectShareParams{
+				ProjectID: item.ID,
+				SharedTo:  uid,
+			})
+			if shareErr != nil {
+				continue
+			}
+
+			var folderID sql.NullInt64
+			existingOrg, orgErr := h.db.Queries.GetUserSharedProjectOrganization(ctx, sqlc.GetUserSharedProjectOrganizationParams{
+				UserID:    uid,
+				ProjectID: item.ID,
+			})
+			if orgErr == nil {
+				folderID = existingOrg.FolderID
+			}
+
+			if _, err := h.db.UpsertSharedProjectOrganization(ctx, sqlc.UpsertSharedProjectOrganizationParams{
+				UserID:      uid,
+				ProjectID:   item.ID,
+				FolderID:    folderID,
+				CustomOrder: item.CustomOrder,
+			}); err != nil {
+				return apperr.NewInternal("failed to update shared project order", err)
+			}
+		}
+	}
+
+	return httputil.OKResult(w, map[string]bool{"success": true})
+}

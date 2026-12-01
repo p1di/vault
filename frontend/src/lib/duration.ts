@@ -1,3 +1,13 @@
+export function formatTime(seconds?: number | null): string {
+  if (seconds == null || Number.isNaN(seconds) || seconds < 0) {
+    return "0:00";
+  }
+  const totalSeconds = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(totalSeconds / 60);
+  const remainingSeconds = totalSeconds % 60;
+  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
+}
+
 export function formatTrackDuration(seconds?: number | null): string | undefined {
   if (seconds == null || Number.isNaN(seconds)) {
     return undefined

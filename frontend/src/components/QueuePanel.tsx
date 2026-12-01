@@ -19,6 +19,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { acquireScrollLock } from "@/lib/scrollLock";
 
 interface QueuePanelProps {
   isOpen: boolean;
@@ -72,7 +73,9 @@ export default function QueuePanel({ isOpen, onClose }: QueuePanelProps) {
   useEffect(() => {
     if (!isOpen) {
       shouldAnimateHeight.current = false;
+      return;
     }
+    return acquireScrollLock();
   }, [isOpen]);
 
   useEffect(() => {
@@ -162,21 +165,20 @@ export default function QueuePanel({ isOpen, onClose }: QueuePanelProps) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.1 }}
-            className="fixed inset-0 z-119 bg-black/20"
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-119 bg-black/25 touch-none overscroll-none"
             onClick={onClose}
           />
 
           <motion.div
-            initial={{ opacity: 0, y: 5, filter: "blur(8px)" }}
-            animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-            exit={{ opacity: 0, y: 5, filter: "blur(4px)" }}
+            initial={{ opacity: 0, y: 12, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.97 }}
             transition={{
-              type: "spring",
-              stiffness: 700,
-              damping: 40,
+              duration: 0.18,
+              ease: [0.22, 1, 0.36, 1],
             }}
-            className="fixed bottom-[145px] left-1/2 -translate-x-1/2 z-120 w-[calc(100%-1rem)] sm:w-[calc(100%-3rem)] max-w-[800px]"
+            className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+124px)] sm:bottom-[145px] left-1/2 -translate-x-1/2 z-120 w-[calc(100%-1rem)] sm:w-[calc(100%-3rem)] max-w-[800px] gpu-accelerated"
             onClick={(e) => e.stopPropagation()}
           >
             <div

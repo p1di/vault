@@ -374,3 +374,80 @@ func (s *FilesystemStorage) DeleteProject(ctx context.Context, input DeleteProje
 	}
 	return nil
 }
+
+func (s *FilesystemStorage) RenameProject(ctx context.Context, oldPublicID, newPublicID string) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	oldDir := s.projectDir(oldPublicID)
+	newDir := s.projectDir(newPublicID)
+
+	if _, err := os.Stat(oldDir); os.IsNotExist(err) {
+		return nil
+	}
+
+	if err := os.Rename(oldDir, newDir); err == nil {
+		return nil
+	}
+
+	if err := copyDir(oldDir, newDir); err != nil {
+		return fmt.Errorf("failed to move project directory from %s to %s: %w", oldDir, newDir, err)
+	}
+
+	_ = os.RemoveAll(oldDir)
+	return nil
+}
+
+func copyDir(src, dst string) error {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(dst, srcInfo.Mode()); err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range entries {
+		srcPath := filepath.Join(src, entry.Name())
+		dstPath := filepath.Join(dst, entry.Name())
+
+		if entry.IsDir() {
+			if err := copyDir(srcPath, dstPath); err != nil {
+				return err
+			}
+		} else {
+			if err := copyFile(srcPath, dstPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
+}

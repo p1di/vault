@@ -22,6 +22,25 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          'router-query': ['@tanstack/react-router', '@tanstack/react-query'],
+          motion: ['motion'],
+          'radix-ui': [
+            '@radix-ui/react-dropdown-menu',
+            '@radix-ui/react-popover',
+            '@radix-ui/react-select',
+            '@radix-ui/react-slider',
+            '@radix-ui/react-slot',
+            '@radix-ui/react-switch',
+          ],
+        },
+      },
+    },
+  },
   server: {
     allowedHosts: [
       "vault.dubstep.win"

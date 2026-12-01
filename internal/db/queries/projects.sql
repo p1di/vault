@@ -18,7 +18,7 @@ SELECT
 FROM projects p
 JOIN users u ON p.user_id = u.id
 WHERE p.user_id = ?
-ORDER BY p.created_at DESC;
+ORDER BY p.custom_order ASC, p.created_at DESC;
 
 -- name: GetProjectByPublicID :one
 SELECT
@@ -102,7 +102,7 @@ SELECT
 FROM projects p
 JOIN users u ON p.user_id = u.id
 WHERE p.user_id = ? AND p.folder_id IS NULL
-ORDER BY p.created_at ASC;
+ORDER BY p.custom_order ASC, p.created_at ASC;
 
 -- name: UpdateProjectFolder :one
 UPDATE projects

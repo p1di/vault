@@ -35,10 +35,7 @@ func NewVersionsHandler(database *db.DB, storageAdapter storage.Storage, transco
 }
 
 func (h *VersionsHandler) ListVersions(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
-	}
+	userID, _ := httputil.RequireUserID(r)
 
 	ctx := r.Context()
 	publicID := r.PathValue("track_id")
@@ -107,10 +104,7 @@ func (h *VersionsHandler) ListVersions(w http.ResponseWriter, r *http.Request) e
 }
 
 func (h *VersionsHandler) GetVersion(w http.ResponseWriter, r *http.Request) error {
-	userID, err := httputil.RequireUserID(r)
-	if err != nil {
-		return apperr.NewUnauthorized("user not found in context")
-	}
+	userID, _ := httputil.RequireUserID(r)
 
 	versionID, err := httputil.PathInt64(r, "id")
 	if err != nil {
@@ -537,6 +531,10 @@ func (h *VersionsHandler) DownloadVersion(w http.ResponseWriter, r *http.Request
 	})
 	if err := httputil.HandleDBError(err, "source file not found", "failed to query source file"); err != nil {
 		return err
+	}
+
+	if track.Artist.Valid && track.Artist.String != "" {
+		_ = transcoding.UpdateAudioArtist(sourceFile.FilePath, track.Artist.String)
 	}
 
 	file, err := os.Open(sourceFile.FilePath)

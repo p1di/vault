@@ -22,10 +22,12 @@ import { Route as InitializeIndexRouteImport } from './routes/initialize/index'
 import { Route as MainIndexRouteImport } from './routes/_main/index'
 import { Route as ShareTokenRouteImport } from './routes/share/$token'
 import { Route as InviteTokenRouteImport } from './routes/invite/$token'
+import { Route as ArtistArtistNameRouteImport } from './routes/artist.$artistName'
 import { Route as SharedTrackTrackIdRouteRouteImport } from './routes/shared-track.$trackId/route'
 import { Route as ProjectProjectIdRouteRouteImport } from './routes/project.$projectId/route'
 import { Route as SharedTrackTrackIdIndexRouteImport } from './routes/shared-track.$trackId/index'
 import { Route as ProjectProjectIdIndexRouteImport } from './routes/project.$projectId/index'
+import { Route as ProjectProjectIdTrackNumberRouteImport } from './routes/project.$projectId/$trackNumber'
 import { Route as MainFolderFolderIdRouteRouteImport } from './routes/_main/folder.$folderId/route'
 import { Route as MainFolderFolderIdIndexRouteImport } from './routes/_main/folder.$folderId/index'
 
@@ -93,6 +95,11 @@ const InviteTokenRoute = InviteTokenRouteImport.update({
   path: '/invite/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ArtistArtistNameRoute = ArtistArtistNameRouteImport.update({
+  id: '/artist/$artistName',
+  path: '/artist/$artistName',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SharedTrackTrackIdRouteRoute = SharedTrackTrackIdRouteRouteImport.update({
   id: '/shared-track/$trackId',
   path: '/shared-track/$trackId',
@@ -113,6 +120,12 @@ const ProjectProjectIdIndexRoute = ProjectProjectIdIndexRouteImport.update({
   path: '/',
   getParentRoute: () => ProjectProjectIdRouteRoute,
 } as any)
+const ProjectProjectIdTrackNumberRoute =
+  ProjectProjectIdTrackNumberRouteImport.update({
+    id: '/$trackNumber',
+    path: '/$trackNumber',
+    getParentRoute: () => ProjectProjectIdRouteRoute,
+  } as any)
 const MainFolderFolderIdRouteRoute = MainFolderFolderIdRouteRouteImport.update({
   id: '/folder/$folderId',
   path: '/folder/$folderId',
@@ -132,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof ResetPasswordRoute
   '/project/$projectId': typeof ProjectProjectIdRouteRouteWithChildren
   '/shared-track/$trackId': typeof SharedTrackTrackIdRouteRouteWithChildren
+  '/artist/$artistName': typeof ArtistArtistNameRoute
   '/invite/$token': typeof InviteTokenRoute
   '/share/$token': typeof ShareTokenRoute
   '/initialize/': typeof InitializeIndexRoute
@@ -140,6 +154,7 @@ export interface FileRoutesByFullPath {
   '/register/': typeof RegisterIndexRoute
   '/reset-setup/': typeof ResetSetupIndexRoute
   '/folder/$folderId': typeof MainFolderFolderIdRouteRouteWithChildren
+  '/project/$projectId/$trackNumber': typeof ProjectProjectIdTrackNumberRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
   '/shared-track/$trackId/': typeof SharedTrackTrackIdIndexRoute
   '/folder/$folderId/': typeof MainFolderFolderIdIndexRoute
@@ -148,6 +163,7 @@ export interface FileRoutesByTo {
   '/$error': typeof ErrorRoute
   '/accept-invite': typeof AcceptInviteRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/artist/$artistName': typeof ArtistArtistNameRoute
   '/invite/$token': typeof InviteTokenRoute
   '/share/$token': typeof ShareTokenRoute
   '/': typeof MainIndexRoute
@@ -156,6 +172,7 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileIndexRoute
   '/register': typeof RegisterIndexRoute
   '/reset-setup': typeof ResetSetupIndexRoute
+  '/project/$projectId/$trackNumber': typeof ProjectProjectIdTrackNumberRoute
   '/project/$projectId': typeof ProjectProjectIdIndexRoute
   '/shared-track/$trackId': typeof SharedTrackTrackIdIndexRoute
   '/folder/$folderId': typeof MainFolderFolderIdIndexRoute
@@ -169,6 +186,7 @@ export interface FileRoutesById {
   '/reset-password': typeof ResetPasswordRoute
   '/project/$projectId': typeof ProjectProjectIdRouteRouteWithChildren
   '/shared-track/$trackId': typeof SharedTrackTrackIdRouteRouteWithChildren
+  '/artist/$artistName': typeof ArtistArtistNameRoute
   '/invite/$token': typeof InviteTokenRoute
   '/share/$token': typeof ShareTokenRoute
   '/_main/': typeof MainIndexRoute
@@ -178,6 +196,7 @@ export interface FileRoutesById {
   '/register/': typeof RegisterIndexRoute
   '/reset-setup/': typeof ResetSetupIndexRoute
   '/_main/folder/$folderId': typeof MainFolderFolderIdRouteRouteWithChildren
+  '/project/$projectId/$trackNumber': typeof ProjectProjectIdTrackNumberRoute
   '/project/$projectId/': typeof ProjectProjectIdIndexRoute
   '/shared-track/$trackId/': typeof SharedTrackTrackIdIndexRoute
   '/_main/folder/$folderId/': typeof MainFolderFolderIdIndexRoute
@@ -192,6 +211,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/project/$projectId'
     | '/shared-track/$trackId'
+    | '/artist/$artistName'
     | '/invite/$token'
     | '/share/$token'
     | '/initialize/'
@@ -200,6 +220,7 @@ export interface FileRouteTypes {
     | '/register/'
     | '/reset-setup/'
     | '/folder/$folderId'
+    | '/project/$projectId/$trackNumber'
     | '/project/$projectId/'
     | '/shared-track/$trackId/'
     | '/folder/$folderId/'
@@ -208,6 +229,7 @@ export interface FileRouteTypes {
     | '/$error'
     | '/accept-invite'
     | '/reset-password'
+    | '/artist/$artistName'
     | '/invite/$token'
     | '/share/$token'
     | '/'
@@ -216,6 +238,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/register'
     | '/reset-setup'
+    | '/project/$projectId/$trackNumber'
     | '/project/$projectId'
     | '/shared-track/$trackId'
     | '/folder/$folderId'
@@ -228,6 +251,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/project/$projectId'
     | '/shared-track/$trackId'
+    | '/artist/$artistName'
     | '/invite/$token'
     | '/share/$token'
     | '/_main/'
@@ -237,6 +261,7 @@ export interface FileRouteTypes {
     | '/register/'
     | '/reset-setup/'
     | '/_main/folder/$folderId'
+    | '/project/$projectId/$trackNumber'
     | '/project/$projectId/'
     | '/shared-track/$trackId/'
     | '/_main/folder/$folderId/'
@@ -250,6 +275,7 @@ export interface RootRouteChildren {
   ResetPasswordRoute: typeof ResetPasswordRoute
   ProjectProjectIdRouteRoute: typeof ProjectProjectIdRouteRouteWithChildren
   SharedTrackTrackIdRouteRoute: typeof SharedTrackTrackIdRouteRouteWithChildren
+  ArtistArtistNameRoute: typeof ArtistArtistNameRoute
   InviteTokenRoute: typeof InviteTokenRoute
   ShareTokenRoute: typeof ShareTokenRoute
   InitializeIndexRoute: typeof InitializeIndexRoute
@@ -351,6 +377,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InviteTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/artist/$artistName': {
+      id: '/artist/$artistName'
+      path: '/artist/$artistName'
+      fullPath: '/artist/$artistName'
+      preLoaderRoute: typeof ArtistArtistNameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/shared-track/$trackId': {
       id: '/shared-track/$trackId'
       path: '/shared-track/$trackId'
@@ -377,6 +410,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/project/$projectId/'
       preLoaderRoute: typeof ProjectProjectIdIndexRouteImport
+      parentRoute: typeof ProjectProjectIdRouteRoute
+    }
+    '/project/$projectId/$trackNumber': {
+      id: '/project/$projectId/$trackNumber'
+      path: '/$trackNumber'
+      fullPath: '/project/$projectId/$trackNumber'
+      preLoaderRoute: typeof ProjectProjectIdTrackNumberRouteImport
       parentRoute: typeof ProjectProjectIdRouteRoute
     }
     '/_main/folder/$folderId': {
@@ -437,10 +477,12 @@ const ProfileRouteRouteWithChildren = ProfileRouteRoute._addFileChildren(
 )
 
 interface ProjectProjectIdRouteRouteChildren {
+  ProjectProjectIdTrackNumberRoute: typeof ProjectProjectIdTrackNumberRoute
   ProjectProjectIdIndexRoute: typeof ProjectProjectIdIndexRoute
 }
 
 const ProjectProjectIdRouteRouteChildren: ProjectProjectIdRouteRouteChildren = {
+  ProjectProjectIdTrackNumberRoute: ProjectProjectIdTrackNumberRoute,
   ProjectProjectIdIndexRoute: ProjectProjectIdIndexRoute,
 }
 
@@ -471,6 +513,7 @@ const rootRouteChildren: RootRouteChildren = {
   ResetPasswordRoute: ResetPasswordRoute,
   ProjectProjectIdRouteRoute: ProjectProjectIdRouteRouteWithChildren,
   SharedTrackTrackIdRouteRoute: SharedTrackTrackIdRouteRouteWithChildren,
+  ArtistArtistNameRoute: ArtistArtistNameRoute,
   InviteTokenRoute: InviteTokenRoute,
   ShareTokenRoute: ShareTokenRoute,
   InitializeIndexRoute: InitializeIndexRoute,

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 
 	"bungleware/vault/internal/apperr"
@@ -81,6 +83,16 @@ func (h *StreamingHandler) StreamTrack(w http.ResponseWriter, r *http.Request) e
 
 	quality := h.resolveQuality(ctx, int64(userID), track.ID, requestedQuality)
 
+	if quality == "datasaver" {
+		baseFile, err := h.findTrackFile(ctx, finalVersionID, "lossy")
+		if err != nil {
+			return apperr.NewInternal(fmt.Sprintf("failed to find track file: %v", err), err)
+		}
+		dataSaverFile := h.ensureDataSaverFile(ctx, baseFile)
+		h.streamFile(w, r, dataSaverFile)
+		return nil
+	}
+
 	file, err := h.findTrackFile(ctx, finalVersionID, quality)
 	if err != nil {
 		return apperr.NewInternal(fmt.Sprintf("failed to find track file: %v", err), err)
@@ -90,10 +102,46 @@ func (h *StreamingHandler) StreamTrack(w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
+func (h *StreamingHandler) ensureDataSaverFile(ctx context.Context, baseFile *sqlc.TrackFile) *sqlc.TrackFile {
+	outPath := filepath.Join(filepath.Dir(baseFile.FilePath), "datasaver_64k.mp3")
+	if info, err := os.Stat(outPath); err == nil && info.Size() > 0 {
+		return &sqlc.TrackFile{
+			FilePath: outPath,
+			Format:   "mp3",
+		}
+	}
+
+	tmpPath := outPath + ".tmp.mp3"
+	cmd := exec.CommandContext(
+		ctx,
+		"ffmpeg",
+		"-y",
+		"-i", baseFile.FilePath,
+		"-vn",
+		"-c:a", "libmp3lame",
+		"-b:a", "64k",
+		"-ar", "44100",
+		"-ac", "2",
+		tmpPath,
+	)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(tmpPath)
+		return baseFile
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return baseFile
+	}
+	return &sqlc.TrackFile{
+		FilePath: outPath,
+		Format:   "mp3",
+	}
+}
+
 func (h *StreamingHandler) resolveQuality(ctx context.Context, userID, trackID int64, requestedQuality string) string {
 	if requestedQuality != "" {
 		switch requestedQuality {
-		case "source", "lossless", "lossy":
+		case "datasaver", "source", "lossless", "lossy":
 			return requestedQuality
 		}
 	}

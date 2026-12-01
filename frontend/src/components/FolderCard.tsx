@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { memo, useState, useRef, useEffect } from "react";
 import type React from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { Project, Folder, SharedTrackResponse } from "@/types/api";
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useFolderContents, usePrefetchFolders } from "@/hooks/useFolders";
+import { useDataSaverMode } from "@/contexts/VaultSettingsContext";
 import {
   useProjectCoverImage,
   preloadCover,
@@ -34,12 +35,19 @@ type PreviewItem = Project | Folder | SharedTrackResponse;
 
 const EMPTY_HOVER_ITEMS: Project[] = [];
 
-function ProjectCoverThumbnail({ project }: { project: Project }) {
-  const { imageUrl, isLoading } = useProjectCoverImage(project, "medium");
+function ProjectCoverThumbnail({
+  project,
+  compact = false,
+}: {
+  project: Project;
+  compact?: boolean;
+}) {
+  const { imageUrl, isLoading } = useProjectCoverImage(project, compact ? "small" : "medium");
+  const radiusClass = compact ? "rounded-[4px]" : "rounded-2xl";
 
   if (isLoading) {
     return (
-      <div className="size-full bg-neutral-800 border-(--card-border) border rounded-2xl animate-pulse" />
+      <div className={cn("size-full bg-neutral-800 border-(--card-border) border animate-pulse", radiusClass)} />
     );
   }
 
@@ -48,32 +56,39 @@ function ProjectCoverThumbnail({ project }: { project: Project }) {
       <img
         src={imageUrl}
         alt={`${project.name} cover`}
-        className="size-full object-cover border-(--card-border) border rounded-2xl"
+        className={cn("size-full object-cover border-(--card-border) border", radiusClass)}
         draggable={false}
-        loading="eager"
-        decoding="sync"
+        loading="lazy"
+        decoding="async"
       />
     );
   }
 
   return (
-    <div className="size-full bg-neutral-800 border-(--card-border) border rounded-2xl flex items-center justify-center">
-      <span className="text-white/30 text-lg font-bold">
+    <div className={cn("size-full bg-neutral-800 border-(--card-border) border flex items-center justify-center", radiusClass)}>
+      <span className={cn("text-white/30 font-bold", compact ? "text-[9px]" : "text-lg")}>
         {String(project.name).charAt(0).toUpperCase()}
       </span>
     </div>
   );
 }
 
-function FolderThumbnail({}: { folder: Folder }) {
+function FolderThumbnail({ compact = false }: { folder: Folder; compact?: boolean }) {
+  const radiusClass = compact ? "rounded-[4px]" : "rounded-2xl";
   return (
-    <div className="size-full bg-neutral-700/50 border-(--card-border) border rounded-2xl flex items-center justify-center">
-      <FolderIcon className="size-6 text-white/40" />
+    <div className={cn("size-full bg-neutral-700/50 border-(--card-border) border flex items-center justify-center", radiusClass)}>
+      <FolderIcon className={cn("text-white/40", compact ? "size-3" : "size-6")} />
     </div>
   );
 }
 
-function SharedTrackCoverThumbnail({ track }: { track: SharedTrackResponse }) {
+function SharedTrackCoverThumbnail({
+  track,
+  compact = false,
+}: {
+  track: SharedTrackResponse;
+  compact?: boolean;
+}) {
   const coverSource =
     track.project_public_id || track.project_id
       ? {
@@ -84,33 +99,34 @@ function SharedTrackCoverThumbnail({ track }: { track: SharedTrackResponse }) {
 
   const { imageUrl, isLoading } = useProjectCoverImage(
     coverSource ?? undefined,
-    "medium",
+    compact ? "small" : "medium",
   );
+  const radiusClass = compact ? "rounded-[4px]" : "rounded-2xl";
 
   const resolvedCover = imageUrl ||
     (track.cover_url
-      ? `${track.cover_url}${track.cover_url.includes("?") ? "&" : "?"}size=medium`
+      ? `${track.cover_url}${track.cover_url.includes("?") ? "&" : "?"}size=${compact ? "small" : "medium"}`
       : undefined);
 
   if (isLoading) {
     return (
-      <div className="size-full bg-neutral-800 border-(--card-border) border rounded-2xl animate-pulse" />
+      <div className={cn("size-full bg-neutral-800 border-(--card-border) border animate-pulse", radiusClass)} />
     );
   }
 
   return (
-    <div className="size-full bg-neutral-800 border-(--card-border) border rounded-2xl flex items-center justify-center">
+    <div className={cn("size-full bg-neutral-800 border-(--card-border) border flex items-center justify-center", radiusClass)}>
       {resolvedCover ? (
         <img
           src={resolvedCover}
           alt={`${track.title} cover`}
-          className="size-full object-cover border-(--card-border) border rounded-2xl"
+          className={cn("size-full object-cover border-(--card-border) border", radiusClass)}
           draggable={false}
-          loading="eager"
-          decoding="sync"
+          loading="lazy"
+          decoding="async"
         />
       ) : (
-        <span className="text-white/30 text-lg font-bold">
+        <span className={cn("text-white/30 font-bold", compact ? "text-[9px]" : "text-lg")}>
           {String(track.title).charAt(0).toUpperCase()}
         </span>
       )}
@@ -118,13 +134,19 @@ function SharedTrackCoverThumbnail({ track }: { track: SharedTrackResponse }) {
   );
 }
 
-function PreviewItemThumbnail({ item }: { item: PreviewItem }) {
+function PreviewItemThumbnail({
+  item,
+  compact = false,
+}: {
+  item: PreviewItem;
+  compact?: boolean;
+}) {
   if ("shared_by_username" in item) {
-    return <SharedTrackCoverThumbnail track={item as SharedTrackResponse} />;
+    return <SharedTrackCoverThumbnail track={item as SharedTrackResponse} compact={compact} />;
   } else if ("public_id" in item) {
-    return <ProjectCoverThumbnail project={item as Project} />;
+    return <ProjectCoverThumbnail project={item as Project} compact={compact} />;
   } else {
-    return <FolderThumbnail folder={item as Folder} />;
+    return <FolderThumbnail folder={item as Folder} compact={compact} />;
   }
 }
 
@@ -160,9 +182,10 @@ interface FolderCardProps {
   dragScaleDown?: boolean;
   isDragging?: boolean;
   onEmptyFolder?: (folderId: string) => void;
+  viewMode?: "grid" | "library";
 }
 
-export default function FolderCard({
+function FolderCard({
   folder,
   className,
   hoverIncomingItems = EMPTY_HOVER_ITEMS,
@@ -170,11 +193,13 @@ export default function FolderCard({
   dragScaleDown = false,
   isDragging = false,
   onEmptyFolder,
+  viewMode = "grid",
 }: FolderCardProps) {
   const navigate = useNavigate();
   const deleteFolder = useDeleteFolder();
   const moveFolder = useMoveFolder();
   const prefetchFolders = usePrefetchFolders();
+  const dataSaverMode = useDataSaverMode();
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
@@ -185,7 +210,7 @@ export default function FolderCard({
   const { data: folderContents } = useFolderContents(folder.folderId);
 
   useEffect(() => {
-    if (!folderContents) return;
+    if (!folderContents || dataSaverMode) return;
     const items: Array<{ public_id: string; cover_url?: string | null }> = [
       ...folderContents.projects,
       ...(folderContents.shared_tracks || []).map((t) => ({
@@ -201,7 +226,7 @@ export default function FolderCard({
   }, [folderContents]);
 
   useEffect(() => {
-    if (folder.folderId || !folder.items.length) return;
+    if (folder.folderId || !folder.items.length || dataSaverMode) return;
     for (const item of folder.items.slice(0, 4)) {
       if (item.cover_url) {
         preloadCover(item, "medium");
@@ -299,15 +324,20 @@ export default function FolderCard({
     setShowDeleteModal(true);
   };
 
-  const handleDeleteConfirm = async () => {
+  const handleDeleteConfirm = async (deleteContents: boolean = false) => {
     if (!folder.folderId) return;
     try {
-      await deleteFolder.mutateAsync(folder.folderId);
+      await deleteFolder.mutateAsync({ id: folder.folderId, deleteContents });
       setShowDeleteModal(false);
       modalJustClosedRef.current = true;
       setTimeout(() => {
         modalJustClosedRef.current = false;
       }, 100);
+      toast.success(
+        deleteContents
+          ? `Deleted folder and all ${totalCount} project(s)`
+          : "Deleted folder"
+      );
     } catch (_error) {
       toast.error("Failed to delete folder");
     }
@@ -350,7 +380,10 @@ export default function FolderCard({
     if (
       target.closest("button") ||
       target.closest('[role="menuitem"]') ||
-      target.closest('[role="menu"]')
+      target.closest('[role="menu"]') ||
+      target.closest('[data-slot="dropdown-menu-trigger"]') ||
+      target.closest('[data-slot="dropdown-menu-content"]') ||
+      target.closest('[data-mobile-sheet-backdrop="true"]')
     ) {
       return;
     }
@@ -358,14 +391,54 @@ export default function FolderCard({
     handleOpen();
   };
 
+  const morphTransition = {
+    duration: 0.26,
+    ease: [0.22, 1, 0.36, 1] as const,
+  };
+
+  const renderFolderMenuContent = () => (
+    <DropdownMenuContent
+      align={viewMode === "library" ? "end" : "center"}
+      side="top"
+      className="w-44 border-muted bg-background"
+    >
+      <DropdownMenuItem onSelect={handleOpen} disabled={!folder.folderId}>
+        <FolderOpen className="ml-1 mr-1.5 size-4.5" />
+        Open
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={handleMoveClick} disabled={!folder.folderId}>
+        <FolderInput className="ml-1 mr-1.5 size-4.5" />
+        Move
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        onSelect={() => onEmptyFolder?.(folder.id)}
+        disabled={itemsToShow.length === 0}
+      >
+        <FolderX className="ml-1 mr-1.5 size-4.5" />
+        Empty
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        variant="destructive"
+        onSelect={handleDeleteClick}
+        disabled={!folder.folderId}
+      >
+        <Trash2 className="ml-1 mr-1.5 size-4.5" />
+        Delete
+      </DropdownMenuItem>
+    </DropdownMenuContent>
+  );
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/noNoninteractiveTabindex:
     <div
       className={cn(
-        "group select-none cursor-pointer transition-transform duration-300",
-        dragScaleDown && isDragging ? "scale-[0.5]" : undefined,
+        "group select-none cursor-pointer transition-transform duration-150 ease-out active:scale-[0.97]",
+        dragScaleDown && isDragging && "scale-[0.5] transition-transform duration-300",
+        viewMode === "library" ? "w-full" : undefined,
         className,
       )}
+      style={{ contain: "layout style" }}
       onClick={handleCardClick}
       role="button"
       tabIndex={0}
@@ -378,81 +451,54 @@ export default function FolderCard({
         }
       }}
     >
-      <div className="relative aspect-square rounded-(--card-border-radius) border border-(--card-border) bg-neutral-800/40 overflow-hidden">
-        <div className="grid grid-cols-2 grid-rows-2 size-full gap-1 p-2">
-          {[0, 1, 2, 3].map((index) => {
-            const item = previewItems[index];
-            return (
-              <div
-                key={
-                  item
-                    ? "public_id" in item
-                      ? item.public_id
-                      : `folder-${item.id}`
-                    : `empty-${index}`
-                }
-                className="size-full"
-              >
-                {item ? <PreviewItemThumbnail item={item} /> : null}
+      {viewMode === "library" ? (
+        <div className="flex items-center gap-3.5 w-full px-3 py-2.5 rounded-2xl border border-[#2d2c2c] bg-[#1c1c1c]/80 hover:bg-[#232222] hover:border-[#3b3939] transition-colors">
+          <motion.div
+            layoutId={`folder-cover-${folder.id}`}
+            transition={morphTransition}
+            className="size-12 sm:size-13 rounded-xl border border-(--card-border) bg-neutral-800/60 flex items-center justify-center shrink-0 overflow-hidden"
+          >
+            {previewItems.length > 0 ? (
+              <div className="grid grid-cols-2 grid-rows-2 size-full gap-0.5 p-1">
+                {[0, 1, 2, 3].map((index) => {
+                  const item = previewItems[index];
+                  return (
+                    <div
+                      key={
+                        item
+                          ? "public_id" in item
+                            ? item.public_id
+                            : `folder-${item.id}`
+                          : `empty-lib-${index}`
+                      }
+                      className="size-full overflow-hidden"
+                    >
+                      {item ? <PreviewItemThumbnail item={item} compact /> : null}
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
-
-        <AnimatePresence>
-          {isDropping && hoverIncomingItems.length > 0 && (
-            <motion.div
-              key="incoming-item"
-              className={cn(
-                "absolute w-[calc(50%-10px)] h-[calc(50%-10px)] rounded-2xl border-(--card-border) border overflow-hidden z-20",
-                getGridPosition(Math.min(itemsToShow.length, 3)),
-              )}
-              initial={{ opacity: 0, scale: 0.3 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, transition: { duration: 0.15 } }}
-              transition={{
-                type: "spring",
-                stiffness: 500,
-                damping: 30,
-              }}
-            >
-              <IncomingItemCover project={hoverIncomingItems[0]} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-      <motion.div
-        className={cn("mt-3 h-11")}
-        animate={{ opacity: isDragging ? 0.8 : 1 }}
-        transition={{ duration: 0.3 }}
-      >
-        <div className="relative h-full">
-          <div
-            className={cn(
-              "absolute inset-0",
-              isDragging ? "opacity-0" : "opacity-100",
+            ) : (
+              <FolderIcon className="size-5 text-white/60" />
             )}
-            style={{
-              transition: "opacity 0.3s ease-in-out",
-            }}
+          </motion.div>
+          <motion.div
+            layout="position"
+            layoutId={`folder-meta-${folder.id}`}
+            transition={morphTransition}
+            className="min-w-0 flex-1"
           >
             <div
-              className="truncate text-sm font-semibold text-foreground"
+              className="truncate text-sm sm:text-[15px] font-semibold text-foreground"
               title={folder.name}
             >
               {folder.name}
             </div>
-            <div className="text-xs text-muted-foreground">
-              {totalCount} items
+            <div className="text-xs text-[#919191] mt-0.5">
+              Folder · {totalCount} items
             </div>
-          </div>
-
-          <div
-            className={cn(
-              "absolute bottom-0 right-0",
-              isDragging ? "opacity-0 pointer-events-none" : undefined,
-            )}
-          >
+          </motion.div>
+          <div className="shrink-0">
             <DropdownMenu
               open={isDropdownOpen}
               onOpenChange={(open) => {
@@ -465,52 +511,128 @@ export default function FolderCard({
                   variant="ghost"
                   size="icon-sm"
                   aria-label="Folder options"
-                  className="-mr-3 select-none p-0 h-5 rounded-md hover:bg-muted/30 transition-none"
+                  className="size-8 rounded-xl text-[#919191] hover:text-white hover:bg-white/10 transition-none"
                   onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  <MoreHorizontal />
+                  <MoreHorizontal className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="center"
-                side="top"
-                className="w-44 border-muted bg-background"
-              >
-                <DropdownMenuItem
-                  onSelect={handleOpen}
-                  disabled={!folder.folderId}
-                >
-                  <FolderOpen className="ml-1 mr-1.5 size-4.5" />
-                  Open
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={handleMoveClick}
-                  disabled={!folder.folderId}
-                >
-                  <FolderInput className="ml-1 mr-1.5 size-4.5" />
-                  Move
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => onEmptyFolder?.(folder.id)}
-                  disabled={itemsToShow.length === 0}
-                >
-                  <FolderX className="ml-1 mr-1.5 size-4.5" />
-                  Empty
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={handleDeleteClick}
-                  disabled={!folder.folderId}
-                >
-                  <Trash2 className="ml-1 mr-1.5 size-4.5" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
+              {renderFolderMenuContent()}
             </DropdownMenu>
           </div>
         </div>
-      </motion.div>
+      ) : (
+        <>
+          <motion.div
+            layoutId={`folder-cover-${folder.id}`}
+            transition={morphTransition}
+            className="relative aspect-square rounded-(--card-border-radius) border border-(--card-border) bg-neutral-800/40 overflow-hidden"
+          >
+            <div className="grid grid-cols-2 grid-rows-2 size-full gap-1 p-2">
+              {[0, 1, 2, 3].map((index) => {
+                const item = previewItems[index];
+                return (
+                  <div
+                    key={
+                      item
+                        ? "public_id" in item
+                          ? item.public_id
+                          : `folder-${item.id}`
+                        : `empty-${index}`
+                    }
+                    className="size-full"
+                  >
+                    {item ? <PreviewItemThumbnail item={item} /> : null}
+                  </div>
+                );
+              })}
+            </div>
+
+            <AnimatePresence>
+              {isDropping && hoverIncomingItems.length > 0 && (
+                <motion.div
+                  key="incoming-item"
+                  className={cn(
+                    "absolute w-[calc(50%-10px)] h-[calc(50%-10px)] rounded-2xl border-(--card-border) border overflow-hidden z-20",
+                    getGridPosition(Math.min(itemsToShow.length, 3)),
+                  )}
+                  initial={{ opacity: 0, scale: 0.3 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, transition: { duration: 0.15 } }}
+                  transition={{
+                    type: "spring",
+                    stiffness: 500,
+                    damping: 30,
+                  }}
+                >
+                  <IncomingItemCover project={hoverIncomingItems[0]} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+          <motion.div
+            layout="position"
+            layoutId={`folder-meta-${folder.id}`}
+            className={cn("mt-3 h-11")}
+            animate={{ opacity: isDragging ? 0.8 : 1 }}
+            transition={morphTransition}
+          >
+            <div className="relative h-full">
+              <div
+                className={cn(
+                  "absolute inset-0",
+                  isDragging ? "opacity-0" : "opacity-100",
+                )}
+                style={{
+                  transition: "opacity 0.3s ease-in-out",
+                }}
+              >
+                <div
+                  className="truncate text-sm font-semibold text-foreground"
+                  title={folder.name}
+                >
+                  {folder.name}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {totalCount} items
+                </div>
+              </div>
+
+              <div
+                className={cn(
+                  "absolute bottom-0 right-0",
+                  isDragging ? "opacity-0 pointer-events-none" : undefined,
+                )}
+              >
+                <DropdownMenu
+                  open={isDropdownOpen}
+                  onOpenChange={(open) => {
+                    setIsDropdownOpen(open);
+                    if (open) prefetchFolders();
+                  }}
+                >
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Folder options"
+                      className="-mr-3 select-none p-0 h-5 rounded-md hover:bg-muted/30 transition-none"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <MoreHorizontal />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  {renderFolderMenuContent()}
+                </DropdownMenu>
+              </div>
+            </div>
+          </motion.div>
+        </>
+      )}
 
       {folder.folderId && (
         <>
@@ -549,3 +671,5 @@ export default function FolderCard({
     </div>
   );
 }
+
+export default memo(FolderCard);

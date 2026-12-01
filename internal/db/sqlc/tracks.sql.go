@@ -281,7 +281,8 @@ SELECT
     tv.duration_seconds as active_version_duration_seconds,
     p.name as project_name,
     tf.waveform as waveform,
-    tf.transcoding_status as lossy_transcoding_status
+    tf.transcoding_status as lossy_transcoding_status,
+    t.lyrics as lyrics
 FROM tracks t
 LEFT JOIN track_versions tv ON t.active_version_id = tv.id
 LEFT JOIN track_files tf ON tv.id = tf.version_id AND tf.quality = 'lossy'
@@ -314,6 +315,7 @@ type GetTrackWithDetailsRow struct {
 	ProjectName                  string          `json:"project_name"`
 	Waveform                     sql.NullString  `json:"waveform"`
 	LossyTranscodingStatus       sql.NullString  `json:"lossy_transcoding_status"`
+	Lyrics                       sql.NullString  `json:"lyrics"`
 }
 
 func (q *Queries) GetTrackWithDetails(ctx context.Context, arg GetTrackWithDetailsParams) (GetTrackWithDetailsRow, error) {
@@ -339,6 +341,7 @@ func (q *Queries) GetTrackWithDetails(ctx context.Context, arg GetTrackWithDetai
 		&i.ProjectName,
 		&i.Waveform,
 		&i.LossyTranscodingStatus,
+		&i.Lyrics,
 	)
 	return i, err
 }
@@ -674,7 +677,8 @@ SELECT
     ) OR EXISTS (
         SELECT 1 FROM user_project_shares ups
         WHERE ups.project_id = t.project_id
-    ) THEN 1 ELSE 0 END as is_shared
+    ) THEN 1 ELSE 0 END as is_shared,
+    t.lyrics as lyrics
 FROM tracks t
 LEFT JOIN track_versions tv ON t.active_version_id = tv.id
 LEFT JOIN track_files tf ON tv.id = tf.version_id AND tf.quality = 'lossy'
@@ -712,6 +716,7 @@ type ListTracksWithDetailsByProjectIDRow struct {
 	Waveform                     sql.NullString  `json:"waveform"`
 	LossyTranscodingStatus       sql.NullString  `json:"lossy_transcoding_status"`
 	IsShared                     int64           `json:"is_shared"`
+	Lyrics                       sql.NullString  `json:"lyrics"`
 }
 
 func (q *Queries) ListTracksWithDetailsByProjectID(ctx context.Context, projectID int64) ([]ListTracksWithDetailsByProjectIDRow, error) {
@@ -752,6 +757,7 @@ func (q *Queries) ListTracksWithDetailsByProjectID(ctx context.Context, projectI
 			&i.Waveform,
 			&i.LossyTranscodingStatus,
 			&i.IsShared,
+			&i.Lyrics,
 		); err != nil {
 			return nil, err
 		}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Outlet, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ChevronLeftIcon, MoreHorizontal, LogOut, Trash2 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
@@ -21,9 +21,19 @@ export const Route = createFileRoute("/profile")({
 
 function ProfileLayout() {
   const navigate = useNavigate();
-  const { logout, user } = useAuth();
+  const { logout, user, isAuthenticated, isLoading } = useAuth();
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) {
+      navigate({ to: "/login", replace: true });
+    }
+  }, [isLoading, isAuthenticated, navigate]);
+
+  if (isLoading || !isAuthenticated) {
+    return <div className="min-h-screen bg-background" />;
+  }
 
   const deleteAccountMutation = useMutation({
     mutationFn: (password: string) => deleteAccount(password),
